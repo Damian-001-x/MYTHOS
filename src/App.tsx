@@ -12,6 +12,8 @@ import {
   LayoutDashboard,
   Link2,
   Menu,
+  PawPrint,
+  PenLine,
   Plus,
   Search,
   Settings,
@@ -39,6 +41,8 @@ import {
   type Page,
 } from './components/Pages';
 import { MythosMark } from './components/Visuals';
+import { cloudStatus } from './components/CloudSettings';
+import { useCloudArchive, type CloudArchive } from './hooks/useCloudArchive';
 import {
   addRelationship,
   createBlankWorkspace,
@@ -46,6 +50,7 @@ import {
   createSampleWorkspace,
   makeMarkdown,
   restoreRevision,
+  STORAGE_KEY,
   updateEntry,
   workspaceLimits,
   workspaceSchema,
@@ -56,7 +61,6 @@ import {
   type Workspace,
 } from './lib/archive';
 
-const STORAGE_KEY = 'mythos-codex.workspace.v1';
 const validPages: Page[] = [
   'overview',
   'all',
@@ -66,6 +70,8 @@ const validPages: Page[] = [
   'abilities',
   'artifacts',
   'lore',
+  'species',
+  'custom',
   'timeline',
   'relationships',
   'collections',
@@ -108,8 +114,8 @@ function loadWorkspace(): {
   }
 }
 
-function download(filename: string, content: string, type: string) {
-  const url = URL.createObjectURL(new Blob([content], { type }));
+function downloadBlob(filename: string, blob: Blob) {
+  const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;
@@ -117,6 +123,10 @@ function download(filename: string, content: string, type: string) {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function download(filename: string, content: string, type: string) {
+  downloadBlob(filename, new Blob([content], { type }));
 }
 
 const navGroups: {
@@ -140,6 +150,8 @@ const navGroups: {
       { id: 'abilities', label: 'Abilities & Powers', icon: Sparkles, count: 'Ability' },
       { id: 'artifacts', label: 'Artifacts', icon: Gem, count: 'Artifact' },
       { id: 'lore', label: 'Lore & History', icon: BookOpen, count: 'Lore' },
+      { id: 'species', label: 'Species & Creatures', icon: PawPrint, count: 'Species' },
+      { id: 'custom', label: 'Custom Entries', icon: PenLine, count: 'Custom' },
       { id: 'timeline', label: 'Timeline', icon: Clock3, count: 'Event' },
     ],
   },
@@ -161,6 +173,8 @@ const pageTitles: Record<Page, string> = {
   abilities: 'Abilities & Powers',
   artifacts: 'Artifacts',
   lore: 'Lore & History',
+  species: 'Species & Creatures',
+  custom: 'Custom Entries',
   timeline: 'Timeline',
   relationships: 'Relationship Web',
   collections: 'Collections',
@@ -170,6 +184,8 @@ const pageTitles: Record<Page, string> = {
 function Sidebar({
   page,
   workspace,
+  cloud,
+  storageBlocked,
   onNavigate,
   onEditUniverse,
   open,
@@ -177,6 +193,8 @@ function Sidebar({
 }: {
   page: Page;
   workspace: Workspace;
+  cloud: CloudArchive;
+  storageBlocked: boolean;
   onNavigate: (page: Page) => void;
   onEditUniverse: () => void;
   open: boolean;
@@ -252,12 +270,12 @@ function Sidebar({
             <ChevronDown size={14} />
           </button>
           <div className="sidebar-profile">
-            <span className="profile-avatar">A</span>
+            <span className="profile-avatar">{cloud.session?.user.email?.[0]?.toUpperCase() || 'A'}</span>
             <span>
               <strong>The Archivist</strong>
-              <small>Local workspace</small>
+              <small>{cloudStatus(cloud, storageBlocked)}</small>
             </span>
-            <span className="profile-status" title="Stored on this device" />
+            <span className="profile-status" title={cloudStatus(cloud, storageBlocked)} />
           </div>
         </div>
       </aside>
@@ -277,13 +295,30 @@ export default function App() {
   const menuRef = useRef<HTMLButtonElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [editor, setEditor] = useState<{ entry?: Entry; type: EntryType } | null>(null);
+  const [editor, setEditor] = useState<{
+    entry?: Entry;
+    type: EntryType;
+    draft?: Pick<EntrySnapshot, 'title' | 'body'>;
+  } | null>(null);
   const [connectId, setConnectId] = useState<string | null>(null);
   const [collectionEditor, setCollectionEditor] = useState<{ collection?: Collection } | null>(null);
   const [universeEditor, setUniverseEditor] = useState(false);
   const [pendingImport, setPendingImport] = useState<Workspace | null>(null);
   const [toast, setToast] = useState('');
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const replaceFromCloud = useCallback((next: Workspace, expectedStored: string | null | undefined) => {
+    // Keep the value observed before the network request. If another tab writes
+    // during the request, the local save effect must not overwrite its changes.
+    if (expectedStored !== undefined) lastStored.current = expectedStored;
+    setRecovery(null);
+    setStorageConflict(false);
+    setSelectedId(null);
+    setEditor(null);
+    setConnectId(null);
+    setWorkspace(next);
+  }, []);
+  const storageBlocked = recovery !== null || storageConflict || !!storageError;
+  const cloud = useCloudArchive(workspace, storageBlocked, replaceFromCloud);
 
   const notify = useCallback((message: string) => {
     setToast(message);
@@ -362,6 +397,12 @@ export default function App() {
   useEffect(() => {
     document.title = `${pageTitles[page]} · Mythos Codex`;
   }, [page]);
+  useEffect(() => {
+    if (cloud.passwordRecovery) {
+      setPage('settings');
+      window.location.hash = 'settings';
+    }
+  }, [cloud.passwordRecovery]);
   useEffect(() => {
     if (!mobileNav) return;
     const nav = document.getElementById('archive-navigation');
@@ -533,6 +574,42 @@ export default function App() {
     download('mythos-codex-archive.md', makeMarkdown(workspace), 'text/markdown;charset=utf-8');
     notify('Markdown archive downloaded.');
   }
+  async function exportZip() {
+    notify('Preparing your Markdown ZIP…');
+    try {
+      const { makeMarkdownZip } = await import('./lib/zip');
+      const bytes = await makeMarkdownZip(workspace);
+      downloadBlob(
+        'mythos-codex-markdown.zip',
+        new Blob([new Uint8Array(bytes)], { type: 'application/zip' }),
+      );
+      notify('Markdown ZIP downloaded.');
+    } catch {
+      notify('Could not create the ZIP. Try exporting a JSON backup instead.');
+    }
+  }
+  async function importMarkdown(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (file.size > 200_000) {
+      notify('Markdown files must be 200 KB or smaller.');
+      return;
+    }
+    try {
+      const text = (await file.text()).replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+      const heading = /^\s*#\s+([^\n]+)(?:\n|$)/.exec(text);
+      const title = (heading?.[1] ?? file.name.replace(/\.(md|markdown)$/i, '')).trim();
+      const body = heading ? text.slice(heading[0].length).trimStart() : text;
+      if (!title || title.length > 120 || body.length > 50000) {
+        notify('Use a title of 1–120 characters and Markdown notes of at most 50,000 characters.');
+        return;
+      }
+      setEditor({ type: 'Lore', draft: { title, body } });
+    } catch {
+      notify('Could not read that Markdown file.');
+    }
+  }
   async function importBackup(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = '';
@@ -556,6 +633,7 @@ export default function App() {
     }
   }
   function authorizeReplacement() {
+    cloud.disconnect();
     try {
       lastStored.current = localStorage.getItem(STORAGE_KEY);
     } catch {
@@ -606,6 +684,8 @@ export default function App() {
       <Sidebar
         page={page}
         workspace={workspace}
+        cloud={cloud}
+        storageBlocked={storageBlocked}
         onNavigate={navigate}
         onEditUniverse={() => {
           setMobileNav(false);
@@ -679,6 +759,12 @@ export default function App() {
             )}
           </div>
         )}
+        {cloud.paused && page !== 'settings' && (
+          <div className="storage-warning" role="alert">
+            <span>{cloud.paused.message} Cloud autosave is paused; your local version is preserved.</span>
+            <button onClick={() => navigate('settings')}>Review cloud sync</button>
+          </div>
+        )}
         <main className="page-content" id="main-content" tabIndex={-1}>
           {page === 'overview' ? (
             <Overview {...shared} />
@@ -695,10 +781,14 @@ export default function App() {
           ) : page === 'settings' ? (
             <SettingsPage
               workspace={workspace}
+              cloud={cloud}
+              storageBlocked={storageBlocked}
               onEditUniverse={() => setUniverseEditor(true)}
               onExportJson={exportJson}
               onExportMarkdown={exportMarkdown}
+              onExportZip={exportZip}
               onImport={importBackup}
+              onImportMarkdown={importMarkdown}
               onRestore={archiveEntry}
               onStartFresh={startFresh}
             />
@@ -758,6 +848,8 @@ export default function App() {
       {editor && (
         <EntryEditor
           entry={editor.entry}
+          entries={workspace.entries}
+          draft={editor.draft}
           defaultType={editor.type}
           onClose={() => setEditor(null)}
           onSave={saveEntry}

@@ -1,0 +1,438 @@
+import { expect, test, type Page } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+import { snapshotEntry, type Workspace } from '../../src/lib/archive';
+
+const endpoint = 'https://cloud-test.example.invalid';
+const user = {
+  id: '11111111-1111-4111-8111-111111111111',
+  email: 'archivist@example.invalid',
+  aud: 'authenticated',
+  role: 'authenticated',
+  app_metadata: {},
+  user_metadata: {},
+  created_at: '2026-01-01T00:00:00.000Z',
+};
+
+type Remote = { id: string; ownerId: string; revision: number; workspace: Workspace };
+
+async function mockCloud(page: Page) {
+  let remote: Remote | null = null;
+  let actingUser = user;
+  let writes = 0;
+  let nextReadGate: Promise<void> | null = null;
+  let waitingForRead = false;
+  let shareCounter = 0;
+  const shares: Array<{
+    id: string;
+    ownerId: string;
+    universeId: string;
+    created_at: string;
+    expires_at: string | null;
+    entry_count: number;
+    snapshot: unknown;
+  }> = [];
+  await page.route(`${endpoint}/**`, async (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    const method = route.request().method();
+    const json = async (body: unknown, status = 200) =>
+      route.fulfill({
+        status,
+        contentType: 'application/json',
+        body: JSON.stringify(body),
+        headers: { 'access-control-allow-origin': '*' },
+      });
+    if (method === 'OPTIONS')
+      return route.fulfill({
+        status: 204,
+        headers: {
+          'access-control-allow-origin': '*',
+          'access-control-allow-headers': '*',
+          'access-control-allow-methods': '*',
+        },
+      });
+    if (path === '/auth/v1/token') {
+      return json({
+        access_token: 'mock.header.signature',
+        refresh_token: 'mock-refresh',
+        token_type: 'bearer',
+        expires_in: 3600,
+        expires_at: Math.floor(Date.now() / 1000) + 3600,
+        user: actingUser,
+      });
+    }
+    if (path === '/auth/v1/user') return json(actingUser);
+    if (path === '/rest/v1/rpc/mythos_list_shares') {
+      const body = route.request().postDataJSON() as { p_universe_id: string };
+      return json(
+        shares.filter((share) => share.universeId === body.p_universe_id && share.ownerId === actingUser.id),
+      );
+    }
+    if (path === '/rest/v1/rpc/mythos_create_share') {
+      const body = route.request().postDataJSON() as {
+        p_universe_id: string;
+        p_expected_revision: number;
+        p_entry_ids: string[];
+        p_include_images: boolean;
+        p_expiry_days: number;
+      };
+      if (
+        !remote ||
+        remote.ownerId !== actingUser.id ||
+        remote.id !== body.p_universe_id ||
+        remote.revision !== body.p_expected_revision
+      )
+        return json({ code: '40001', message: 'VERSION_CONFLICT' }, 409);
+      const entries = remote.workspace.entries
+        .filter((entry) => body.p_entry_ids.includes(entry.id) && !entry.archivedAt)
+        .map((entry) => ({
+          ...snapshotEntry(entry),
+          id: entry.id,
+          image: body.p_include_images ? entry.image : '',
+        }));
+      if (entries.length !== body.p_entry_ids.length || !entries.length)
+        return json({ code: '22023', message: 'Invalid selection' }, 400);
+      const share = {
+        id: `bbbbbbbb-bbbb-4bbb-8bbb-${String(++shareCounter).padStart(12, '0')}`,
+        ownerId: actingUser.id,
+        universeId: remote.id,
+        created_at: new Date().toISOString(),
+        expires_at: body.p_expiry_days
+          ? new Date(Date.now() + body.p_expiry_days * 86400000).toISOString()
+          : null,
+        entry_count: entries.length,
+        snapshot: { name: remote.workspace.universe.name, entries },
+      };
+      shares.push(share);
+      return json(share);
+    }
+    if (path === '/rest/v1/rpc/mythos_read_share') {
+      const body = route.request().postDataJSON() as { p_id: string };
+      return json(shares.find((share) => share.id === body.p_id)?.snapshot ?? null);
+    }
+    if (path === '/rest/v1/rpc/mythos_revoke_share') {
+      const body = route.request().postDataJSON() as { p_id: string };
+      const index = shares.findIndex((share) => share.id === body.p_id && share.ownerId === actingUser.id);
+      if (index < 0) return json({ code: '42501', message: 'Share not found or access denied' }, 403);
+      shares.splice(index, 1);
+      return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*' } });
+    }
+    if (path === '/auth/v1/logout')
+      return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*' } });
+    if (path === '/rest/v1/mythos_universes') {
+      return json(
+        remote && remote.ownerId === actingUser.id
+          ? [
+              {
+                id: remote.id,
+                revision: remote.revision,
+                name: remote.workspace.universe.name,
+                updated_at: new Date().toISOString(),
+              },
+            ]
+          : [],
+      );
+    }
+    if (path === '/rest/v1/rpc/mythos_read_universe') {
+      if (nextReadGate) {
+        const gate = nextReadGate;
+        nextReadGate = null;
+        waitingForRead = true;
+        await gate;
+        waitingForRead = false;
+      }
+      return remote && remote.ownerId === actingUser.id
+        ? json(remote)
+        : json({ code: '42501', message: 'Universe not found or access denied' }, 403);
+    }
+    if (path === '/rest/v1/rpc/mythos_delete_universe') {
+      const body = route.request().postDataJSON() as { p_id: string; p_expected_revision: number };
+      if (
+        !remote ||
+        remote.ownerId !== actingUser.id ||
+        remote.id !== body.p_id ||
+        remote.revision !== body.p_expected_revision
+      )
+        return json({ code: '40001', message: 'VERSION_CONFLICT' }, 409);
+      remote = null;
+      return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*' } });
+    }
+    if (path === '/rest/v1/rpc/mythos_save_universe') {
+      const body = route.request().postDataJSON() as {
+        p_id: string | null;
+        p_expected_revision: number | null;
+        p_workspace: Workspace;
+      };
+      writes += 1;
+      if (
+        body.p_id &&
+        (!remote ||
+          remote.ownerId !== actingUser.id ||
+          remote.id !== body.p_id ||
+          remote.revision !== body.p_expected_revision)
+      ) {
+        return json({ code: '40001', message: 'VERSION_CONFLICT', details: null, hint: null }, 409);
+      }
+      remote = {
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        ownerId: actingUser.id,
+        revision: body.p_id ? remote!.revision + 1 : 1,
+        workspace: structuredClone(body.p_workspace),
+      };
+      return json({ id: remote.id, revision: remote.revision });
+    }
+    return json({ message: `Unexpected mock request: ${method} ${path}` }, 404);
+  });
+  return {
+    get writes() {
+      return writes;
+    },
+    get remote() {
+      return remote;
+    },
+    get waitingForRead() {
+      return waitingForRead;
+    },
+    setUser(next: typeof user) {
+      actingUser = next;
+    },
+    holdNextRead() {
+      let release!: () => void;
+      nextReadGate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return () => release();
+    },
+    changeRemotely() {
+      if (!remote) throw new Error('No remote archive');
+      remote.revision += 1;
+      remote.workspace.universe.name = 'A newer cloud universe';
+    },
+  };
+}
+
+test('requires an explicit upload, autosaves, and protects a newer cloud revision', async ({ page }) => {
+  const cloud = await mockCloud(page);
+  page.on('dialog', (dialog) => dialog.accept());
+  await page.goto('/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByText(`Signed in as ${user.email}`)).toBeVisible();
+  expect(cloud.writes).toBe(0);
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  expect(cloud.writes).toBe(1);
+  expect(cloud.remote?.workspace.universe.name).toBe('The Aetherian Chronicles');
+
+  await page.getByRole('button', { name: 'Characters', exact: false }).first().click();
+  await page.locator('.entry-card-main').filter({ hasText: 'Elowen Veyr' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Edit entry' }).click();
+  await page.getByRole('dialog').getByLabel('Short description').fill('A cloud-saved detail.');
+  await page.getByRole('dialog').getByRole('button', { name: 'Save changes' }).click();
+  await expect.poll(() => cloud.remote?.revision).toBe(2);
+  expect(cloud.remote?.workspace.entries.find((entry) => entry.title === 'Elowen Veyr')?.summary).toBe(
+    'A cloud-saved detail.',
+  );
+
+  cloud.changeRemotely();
+  await page.getByRole('dialog').getByRole('button', { name: 'Edit entry' }).click();
+  await page.getByRole('dialog').getByLabel('Short description').fill('An unsynced local detail.');
+  await page.getByRole('dialog').getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByRole('alert')).toContainText('newer cloud version');
+  expect(cloud.remote?.workspace.universe.name).toBe('A newer cloud universe');
+  expect(cloud.remote?.workspace.entries.find((entry) => entry.title === 'Elowen Veyr')?.summary).toBe(
+    'A cloud-saved detail.',
+  );
+  const local = await page.evaluate(() => localStorage.getItem('mythos-codex.workspace.v1'));
+  expect(local).toContain('An unsynced local detail.');
+
+  await page.getByRole('button', { name: 'Close dialog' }).click();
+  await page.getByRole('button', { name: 'Review cloud sync' }).click();
+  await expect(page.getByText('Cloud conflict', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Refresh list' }).click();
+  await page.getByRole('button', { name: 'Open cloud universe A newer cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  await expect(page.locator('.universe-switcher')).toContainText('A newer cloud universe');
+  const writesAfterOpen = cloud.writes;
+  await page.waitForTimeout(1800);
+  expect(cloud.writes).toBe(writesAfterOpen);
+  await page.getByRole('button', { name: 'Delete cloud universe A newer cloud universe' }).click();
+  await expect(page.getByText('No cloud universes yet.')).toBeVisible();
+  expect(cloud.remote).toBeNull();
+  expect(await page.evaluate(() => localStorage.getItem('mythos-codex.workspace.v1'))).toContain(
+    'A newer cloud universe',
+  );
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('mythos-codex.workspace.v1'))).toContain(
+    'A newer cloud universe',
+  );
+});
+
+test('reconnects safely after reload and asks before uploading offline edits', async ({ page }) => {
+  const cloud = await mockCloud(page);
+  let accept = true;
+  page.on('dialog', (dialog) => (accept ? dialog.accept() : dialog.dismiss()));
+  await page.goto('/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  await page.reload();
+  const reconnect = page.getByRole('button', { name: 'Reconnect previous cloud universe' });
+  await expect(reconnect).toBeVisible();
+  expect(cloud.writes).toBe(1);
+  await reconnect.click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  await page.waitForTimeout(1700);
+  expect(cloud.writes).toBe(1);
+
+  // After a second reload, editing locally stays local until reconnection is confirmed.
+  await page.reload();
+  await expect(reconnect).toBeVisible();
+  await page.getByRole('button', { name: 'Characters', exact: false }).first().click();
+  await page.locator('.entry-card-main').filter({ hasText: 'Elowen Veyr' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Edit entry' }).click();
+  await page.getByRole('dialog').getByLabel('Short description').fill('An offline edit after reload.');
+  await page.getByRole('dialog').getByRole('button', { name: 'Save changes' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Close dialog' }).click();
+  await page.getByRole('button', { name: 'Open archive settings' }).click();
+  accept = false;
+  await reconnect.click();
+  await expect(reconnect).toBeVisible();
+  await page.waitForTimeout(1700);
+  expect(cloud.writes).toBe(1);
+  accept = true;
+  await reconnect.click();
+  await expect.poll(() => cloud.remote?.revision).toBe(2);
+  expect(cloud.remote?.workspace.entries.find((entry) => entry.title === 'Elowen Veyr')?.summary).toBe(
+    'An offline edit after reload.',
+  );
+});
+
+test('does not reconnect divergent local edits over a newer cloud version', async ({ page }) => {
+  const cloud = await mockCloud(page);
+  page.on('dialog', (dialog) => dialog.accept());
+  await page.goto('/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Reconnect previous cloud universe' })).toBeVisible();
+  cloud.changeRemotely();
+  await page.getByRole('button', { name: 'Characters', exact: false }).first().click();
+  await page.locator('.entry-card-main').filter({ hasText: 'Elowen Veyr' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Edit entry' }).click();
+  await page.getByRole('dialog').getByLabel('Short description').fill('A different offline edit.');
+  await page.getByRole('dialog').getByRole('button', { name: 'Save changes' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Close dialog' }).click();
+  await page.getByRole('button', { name: 'Open archive settings' }).click();
+  await page.getByRole('button', { name: 'Reconnect previous cloud universe' }).click();
+  await expect(page.getByRole('alert')).toContainText('cloud version changed');
+  expect(cloud.writes).toBe(1);
+  expect(cloud.remote?.workspace.universe.name).toBe('A newer cloud universe');
+  expect(await page.evaluate(() => localStorage.getItem('mythos-codex.workspace.v1'))).toContain(
+    'A different offline edit.',
+  );
+});
+
+test('does not overwrite browser storage changed while a cloud universe is loading', async ({ page }) => {
+  const cloud = await mockCloud(page);
+  page.on('dialog', (dialog) => dialog.accept());
+  await page.goto('/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  const release = cloud.holdNextRead();
+  await page.getByRole('button', { name: 'Open cloud universe The Aetherian Chronicles' }).click();
+  await expect.poll(() => cloud.waitingForRead).toBe(true);
+  await page.evaluate(() => {
+    const key = 'mythos-codex.workspace.v1';
+    const current = JSON.parse(localStorage.getItem(key)!);
+    current.universe.name = 'A newer browser version';
+    localStorage.setItem(key, JSON.stringify(current));
+  });
+  release();
+  await expect(page.getByRole('alert')).toContainText('Browser storage changed');
+  expect(await page.evaluate(() => localStorage.getItem('mythos-codex.workspace.v1'))).toContain(
+    'A newer browser version',
+  );
+  await expect(page.locator('.universe-switcher')).toContainText('The Aetherian Chronicles');
+});
+
+test('does not expose a remembered connection to a different account', async ({ page }) => {
+  const cloud = await mockCloud(page);
+  page.on('dialog', (dialog) => dialog.accept());
+  await page.goto('/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+  const other = { ...user, id: '22222222-2222-4222-8222-222222222222', email: 'other@example.invalid' };
+  cloud.setUser(other);
+  await page.getByLabel('Email address').fill(other.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByText(`Signed in as ${other.email}`)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reconnect previous cloud universe' })).toHaveCount(0);
+  await expect(page.getByText('No cloud universes yet.')).toBeVisible();
+  expect(cloud.writes).toBe(1);
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  cloud.setUser(user);
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Reconnect previous cloud universe' })).toBeVisible();
+  expect(cloud.writes).toBe(1);
+});
+
+test('publishes only selected entries as a revocable, anonymous read-only snapshot', async ({ page }) => {
+  await mockCloud(page);
+  page.on('dialog', (dialog) => dialog.accept());
+  await page.goto('/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  const sharing = page.getByRole('region', { name: 'Read-only sharing' });
+  await sharing.getByRole('checkbox', { name: /Elowen Veyr/ }).check();
+  await sharing.getByRole('button', { name: 'Create read-only link' }).click();
+  await expect(sharing.getByText('Your read-only snapshot is ready. Copy its link below.')).toBeVisible();
+  const link = await sharing.locator('.share-list input').inputValue();
+  expect(link).toContain('#share/');
+  const browserArchive = await page.evaluate(() => localStorage.getItem('mythos-codex.workspace.v1'));
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await page.goto(link);
+  await expect(page.getByRole('heading', { name: 'The Aetherian Chronicles' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Elowen Veyr' })).toBeVisible();
+  await expect(page.locator('.shared-entry')).toHaveCount(1);
+  await expect(page.locator('.shared-cover')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Edit entry' })).toHaveCount(0);
+  const accessibility = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(
+    accessibility.violations.map(({ id, nodes }) => ({ id, targets: nodes.map((node) => node.target) })),
+  ).toEqual([]);
+  expect(await page.evaluate(() => localStorage.getItem('mythos-codex.workspace.v1'))).toBe(browserArchive);
+
+  await page.goto('/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Reconnect previous cloud universe' }).click();
+  await sharing.getByRole('button', { name: 'Revoke link' }).click();
+  await expect(sharing.getByText('The link has been revoked.')).toBeVisible();
+  await page.goto(link);
+  await expect(page.getByRole('heading', { name: 'Link unavailable' })).toBeVisible();
+});

@@ -62,6 +62,41 @@ describe('archive model', () => {
     expect(workspaceSchema.safeParse(workspace).success).toBe(true);
     expect(addRelationship(workspace, 'el-01', 'world-01', 'another connection')).toBe(workspace);
   });
+  it('upgrades version-one archives without losing content and rejects future versions', () => {
+    const old = JSON.parse(JSON.stringify(createSampleWorkspace()));
+    old.schemaVersion = 1;
+    for (const entry of old.entries) {
+      for (const key of [
+        'customType',
+        'aliases',
+        'fields',
+        'eventEndDate',
+        'datePrecision',
+        'eventCalendar',
+        'eventEra',
+      ])
+        delete entry[key];
+    }
+    const upgraded = workspaceSchema.parse(old);
+    expect(upgraded.schemaVersion).toBe(2);
+    expect(upgraded.entries[0].title).toBe(old.entries[0].title);
+    expect(upgraded.entries[0].aliases).toEqual([]);
+    expect(upgraded.entries[0].datePrecision).toBe('Unspecified');
+    expect(workspaceSchema.safeParse({ ...old, schemaVersion: 3 }).success).toBe(false);
+  });
+  it('searches and exports aliases and structured fields', () => {
+    const workspace = createSampleWorkspace();
+    workspace.entries[0].aliases = ['Star Warden'];
+    workspace.entries[0].fields = [{ label: 'Birthplace', value: 'Moonhaven' }];
+    expect(searchEntries(workspace.entries, workspace.relationships, 'star warden')).toContain(
+      workspace.entries[0],
+    );
+    expect(searchEntries(workspace.entries, workspace.relationships, 'moonhaven')).toContain(
+      workspace.entries[0],
+    );
+    expect(makeMarkdown(workspace)).toContain('**Birthplace:** Moonhaven');
+    expect(snapshotEntry(workspace.entries[0]).aliases).toEqual(['Star Warden']);
+  });
   it('rejects broken backups and exports useful markdown', () => {
     const workspace = createSampleWorkspace();
     workspace.relationships[0].targetId = 'missing';

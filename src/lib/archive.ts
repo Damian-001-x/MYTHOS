@@ -1,6 +1,19 @@
 import { z } from 'zod';
 
-export const entryTypes = ['Character', 'World', 'Faction', 'Ability', 'Artifact', 'Lore', 'Event'] as const;
+export const STORAGE_KEY = 'mythos-codex.workspace.v1';
+
+export const entryTypes = [
+  'Character',
+  'World',
+  'Faction',
+  'Ability',
+  'Artifact',
+  'Lore',
+  'Event',
+  'Species',
+  'Custom',
+] as const;
+export const datePrecisions = ['Unspecified', 'Exact', 'Approximate', 'Range', 'Unknown'] as const;
 export const canonStatuses = [
   'Canon',
   'Draft',
@@ -28,23 +41,33 @@ const safeImageSchema = z
 export const snapshotSchema = z.object({
   title: z.string().trim().min(1).max(120),
   type: z.enum(entryTypes),
+  customType: z.string().trim().max(60).default(''),
+  aliases: z.array(z.string().trim().min(1).max(80)).max(20).default([]),
+  fields: z
+    .array(z.object({ label: z.string().trim().min(1).max(60), value: z.string().max(2000) }))
+    .max(30)
+    .default([]),
   summary: z.string().max(500),
   body: z.string().max(50000),
   status: z.enum(canonStatuses),
   tags: z.array(z.string().max(40)).max(20),
   image: safeImageSchema,
   eventDate: z.string().max(120),
+  eventEndDate: z.string().max(120).default(''),
+  datePrecision: z.enum(datePrecisions).default('Unspecified'),
+  eventCalendar: z.string().max(120).default(''),
+  eventEra: z.string().max(120).default(''),
   eventOrder: z.number().finite().nullable(),
 });
 
 const revisionSchema = z.object({
-  id: z.string().min(1),
+  id: z.string().min(1).max(200),
   savedAt: z.string().datetime(),
   snapshot: snapshotSchema,
 });
 
 const entrySchema = snapshotSchema.extend({
-  id: z.string().min(1),
+  id: z.string().min(1).max(200),
   favorite: z.boolean(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
@@ -53,22 +76,22 @@ const entrySchema = snapshotSchema.extend({
 });
 
 const relationshipSchema = z.object({
-  id: z.string().min(1),
-  sourceId: z.string().min(1),
-  targetId: z.string().min(1),
+  id: z.string().min(1).max(200),
+  sourceId: z.string().min(1).max(200),
+  targetId: z.string().min(1).max(200),
   type: z.string().trim().min(1).max(60),
 });
 
 const collectionSchema = z.object({
-  id: z.string().min(1),
+  id: z.string().min(1).max(200),
   name: z.string().trim().min(1).max(120),
   description: z.string().max(500),
-  entryIds: z.array(z.string()),
+  entryIds: z.array(z.string().min(1).max(200)).max(workspaceLimits.entries),
 });
 
-export const workspaceSchema = z
+const workspaceV2Schema = z
   .object({
-    schemaVersion: z.literal(1),
+    schemaVersion: z.literal(2),
     universe: z.object({
       name: z.string().trim().min(1).max(120),
       description: z.string().max(500),
@@ -120,6 +143,16 @@ export const workspaceSchema = z
     }
   });
 
+// Version 1 archives are upgraded before validation; older clients reject version 2 rather than
+// silently discarding structured fields introduced in this release.
+export const workspaceSchema = z.preprocess((value) => {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const archive = value as Record<string, unknown>;
+    if (archive.schemaVersion === 1) return { ...archive, schemaVersion: 2 };
+  }
+  return value;
+}, workspaceV2Schema);
+
 export type EntryType = (typeof entryTypes)[number];
 export type CanonStatus = (typeof canonStatuses)[number];
 export type EntrySnapshot = z.infer<typeof snapshotSchema>;
@@ -136,6 +169,8 @@ export const typeLabels: Record<EntryType, string> = {
   Artifact: 'Artifacts',
   Lore: 'Lore & History',
   Event: 'Events',
+  Species: 'Species & Creatures',
+  Custom: 'Custom Entries',
 };
 
 export const typeDescriptions: Record<EntryType, string> = {
@@ -146,7 +181,25 @@ export const typeDescriptions: Record<EntryType, string> = {
   Artifact: 'Objects of power, consequence, and untold stories.',
   Lore: 'The myths, histories, and knowledge that hold it all together.',
   Event: 'The defining moments that shaped your world.',
+  Species: 'The creatures, peoples, and beings that inhabit your world.',
+  Custom: 'The ideas that deserve a category all their own.',
 };
+
+export const fieldTemplates: Record<EntryType, string[]> = {
+  Character: ['Titles', 'Species', 'Occupation', 'Origin', 'Appearance', 'Motivations', 'Fears'],
+  World: ['Location type', 'Parent location', 'Environment', 'Culture', 'Government'],
+  Faction: ['Organization type', 'Motto', 'Founder', 'Leader', 'Headquarters', 'Objectives'],
+  Ability: ['Category', 'Source', 'Effects', 'Costs', 'Limitations'],
+  Artifact: ['Object type', 'Creator', 'Materials', 'Functions', 'Current owner', 'Condition'],
+  Lore: ['Subject', 'Sources', 'Conflicting accounts'],
+  Event: ['Location', 'Participants', 'Causes', 'Consequences'],
+  Species: ['Classification', 'Origin', 'Habitat', 'Traits', 'Lifespan', 'Culture'],
+  Custom: [],
+};
+
+export function displayType(entry: Pick<Entry, 'type' | 'customType'>): string {
+  return entry.type === 'Custom' && entry.customType ? entry.customType : entry.type;
+}
 
 export function createId(): string {
   return typeof crypto !== 'undefined' && 'randomUUID' in crypto
@@ -155,8 +208,42 @@ export function createId(): string {
 }
 
 export function snapshotEntry(entry: Entry): EntrySnapshot {
-  const { title, type, summary, body, status, tags, image, eventDate, eventOrder } = entry;
-  return { title, type, summary, body, status, tags: [...tags], image, eventDate, eventOrder };
+  const {
+    title,
+    type,
+    customType,
+    aliases,
+    fields,
+    summary,
+    body,
+    status,
+    tags,
+    image,
+    eventDate,
+    eventEndDate,
+    datePrecision,
+    eventCalendar,
+    eventEra,
+    eventOrder,
+  } = entry;
+  return {
+    title,
+    type,
+    customType,
+    aliases: [...aliases],
+    fields: fields.map((field) => ({ ...field })),
+    summary,
+    body,
+    status,
+    tags: [...tags],
+    image,
+    eventDate,
+    eventEndDate,
+    datePrecision,
+    eventCalendar,
+    eventEra,
+    eventOrder,
+  };
 }
 
 export function updateEntry(entry: Entry, snapshot: EntrySnapshot, now = new Date().toISOString()): Entry {
@@ -235,9 +322,14 @@ export function searchEntries(entries: Entry[], relationships: Relationship[], q
     [
       entry.title,
       entry.type,
+      entry.customType,
       entry.summary,
       entry.body,
       entry.status,
+      entry.eventEra,
+      entry.eventCalendar,
+      ...entry.aliases,
+      ...entry.fields.flatMap((field) => [field.label, field.value]),
       ...entry.tags,
       ...(neighbors.get(entry.id) ?? []),
     ].some((value) => value.toLocaleLowerCase().includes(term)),
@@ -255,6 +347,47 @@ export function formatRelative(iso: string): string {
   if (days === 1) return 'yesterday';
   if (days < 7) return `${days} days ago`;
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+export function makeEntryMarkdown(workspace: Workspace, entry: Entry): string {
+  const lines = [`# ${entry.title}`, '', `**Type:** ${displayType(entry)} · **Status:** ${entry.status}`, ''];
+  if (entry.aliases.length) lines.push(`**Aliases:** ${entry.aliases.join(', ')}`, '');
+  if (entry.tags.length) lines.push(`**Tags:** ${entry.tags.join(', ')}`, '');
+  if (entry.eventDate || entry.datePrecision === 'Unknown') {
+    const date = [entry.eventDate || 'Unknown', entry.eventEndDate].filter(Boolean).join(' — ');
+    const context = [
+      entry.datePrecision !== 'Unspecified' ? entry.datePrecision : '',
+      entry.eventEra,
+      entry.eventCalendar,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    lines.push(`**Date:** ${date}${context ? ` (${context})` : ''}`, '');
+  }
+  if (entry.summary) lines.push(`> ${entry.summary.replace(/\n/g, '\n> ')}`, '');
+  if (entry.fields.length)
+    lines.push(
+      '## Details',
+      '',
+      ...entry.fields
+        .filter((field) => field.value.trim())
+        .map((field) => `- **${field.label}:** ${field.value}`),
+      '',
+    );
+  if (entry.body) lines.push(entry.body, '');
+  const links = workspace.relationships.filter(
+    (relationship) => relationship.sourceId === entry.id || relationship.targetId === entry.id,
+  );
+  if (links.length) {
+    lines.push('## Connections', '');
+    for (const link of links) {
+      const source = workspace.entries.find((item) => item.id === link.sourceId);
+      const target = workspace.entries.find((item) => item.id === link.targetId);
+      if (source && target) lines.push(`- ${source.title} — ${link.type} → ${target.title}`);
+    }
+    lines.push('');
+  }
+  return lines.join('\n');
 }
 
 export function makeMarkdown(workspace: Workspace): string {
@@ -277,7 +410,27 @@ export function makeMarkdown(workspace: Workspace): string {
         `**Status:** ${entry.status}${entry.tags.length ? ` · **Tags:** ${entry.tags.join(', ')}` : ''}`,
         '',
       );
-      if (entry.eventDate) lines.push(`**Date:** ${entry.eventDate}`, '');
+      if (entry.type === 'Custom' && entry.customType) lines.push(`**Type:** ${entry.customType}`, '');
+      if (entry.aliases.length) lines.push(`**Aliases:** ${entry.aliases.join(', ')}`, '');
+      if (entry.eventDate) {
+        const date = [entry.eventDate, entry.eventEndDate].filter(Boolean).join(' — ');
+        const context = [
+          entry.datePrecision !== 'Unspecified' ? entry.datePrecision : '',
+          entry.eventEra,
+          entry.eventCalendar,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        lines.push(`**Date:** ${date}${context ? ` (${context})` : ''}`, '');
+      }
+      if (entry.fields.length) {
+        lines.push(
+          '**Details**',
+          '',
+          ...entry.fields.map((field) => `- **${field.label}:** ${field.value}`),
+          '',
+        );
+      }
       if (entry.summary) lines.push(`> ${entry.summary.replace(/\n/g, '\n> ')}`, '');
       if (entry.body) lines.push(entry.body, '');
       const links = workspace.relationships.filter(
@@ -317,6 +470,9 @@ export function createSampleWorkspace(): Workspace {
     id,
     type,
     title,
+    customType: '',
+    aliases: [],
+    fields: [],
     summary,
     body,
     image,
@@ -328,11 +484,15 @@ export function createSampleWorkspace(): Workspace {
     archivedAt: null,
     revisions: [],
     eventDate: '',
+    eventEndDate: '',
+    datePrecision: 'Unspecified',
+    eventCalendar: '',
+    eventEra: '',
     eventOrder: null,
     ...extra,
   });
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     universe: {
       name: 'The Aetherian Chronicles',
       description: 'A world of forgotten kingdoms, ancient magic, and stories waiting to be told.',
@@ -491,7 +651,7 @@ export function createSampleWorkspace(): Workspace {
 
 export function createBlankWorkspace(name: string): Workspace {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     universe: {
       name: name.trim() || 'My Universe',
       description: 'Every world begins with a story.',

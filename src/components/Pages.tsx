@@ -27,7 +27,12 @@ import {
 } from 'lucide-react';
 import { EntryCard, EntryImage, MythosMark, Status, TypeIcon } from './Visuals';
 import { EmptyState } from './Dialogs';
+import { CloudSettings } from './CloudSettings';
+import { ShareSettings } from './ShareSettings';
+import type { CloudArchive } from '../hooks/useCloudArchive';
 import {
+  displayType,
+  entryTypes,
   formatRelative,
   searchEntries,
   type Collection,
@@ -46,6 +51,8 @@ export type Page =
   | 'abilities'
   | 'artifacts'
   | 'lore'
+  | 'species'
+  | 'custom'
   | 'timeline'
   | 'relationships'
   | 'collections'
@@ -57,6 +64,8 @@ export const pageType: Partial<Record<Page, EntryType>> = {
   abilities: 'Ability',
   artifacts: 'Artifact',
   lore: 'Lore',
+  species: 'Species',
+  custom: 'Custom',
 };
 
 interface SharedProps {
@@ -273,6 +282,8 @@ export function Overview({ workspace, onOpen, onFavorite, onCreate, onNavigate }
 export function ArchivePage({ workspace, page, onOpen, onFavorite, onCreate }: SharedProps & { page: Page }) {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('All statuses');
+  const [tag, setTag] = useState('');
+  const [filterType, setFilterType] = useState('All types');
   const [sort, setSort] = useState('Recently edited');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [layout, setLayout] = useState<'grid' | 'list'>('grid');
@@ -280,11 +291,20 @@ export function ArchivePage({ workspace, page, onOpen, onFavorite, onCreate }: S
   const type = pageType[page];
   const title = type ? typeLabels[type] : 'All entries';
   const description = type ? typeDescriptions[type] : 'Every character, place, and story in your universe.';
+  const tags = [
+    ...new Set(
+      workspace.entries
+        .filter((entry) => !entry.archivedAt && (!type || entry.type === type))
+        .flatMap((entry) => entry.tags),
+    ),
+  ].sort();
   const results = useMemo(() => {
     let items = searchEntries(workspace.entries, workspace.relationships, query).filter(
       (entry) =>
         (!type || entry.type === type) &&
+        (filterType === 'All types' || entry.type === filterType) &&
         (status === 'All statuses' || entry.status === status) &&
+        (!tag || entry.tags.includes(tag)) &&
         (!favoritesOnly || entry.favorite),
     );
     items = [...items].sort((a, b) =>
@@ -295,11 +315,13 @@ export function ArchivePage({ workspace, page, onOpen, onFavorite, onCreate }: S
           : b.updatedAt.localeCompare(a.updatedAt),
     );
     return items;
-  }, [workspace.entries, workspace.relationships, query, type, status, sort, favoritesOnly]);
-  useEffect(() => setPageNumber(1), [query, status, sort, type, favoritesOnly]);
+  }, [workspace.entries, workspace.relationships, query, type, filterType, status, tag, sort, favoritesOnly]);
+  useEffect(() => setPageNumber(1), [query, status, tag, filterType, sort, type, favoritesOnly]);
   const totalPages = Math.max(1, Math.ceil(results.length / 24));
   const safePage = Math.min(pageNumber, totalPages);
   const visibleResults = results.slice((safePage - 1) * 24, safePage * 24);
+  const hasFilters =
+    !!query || status !== 'All statuses' || !!tag || filterType !== 'All types' || favoritesOnly;
   return (
     <>
       <div className="page-heading">
@@ -333,6 +355,24 @@ export function ArchivePage({ workspace, page, onOpen, onFavorite, onCreate }: S
           )}
         </div>
         <div className="toolbar-controls">
+          {!type && (
+            <select
+              aria-label="Filter by entry type"
+              value={filterType}
+              onChange={(event) => setFilterType(event.target.value)}
+            >
+              <option>All types</option>
+              {entryTypes.map((value) => (
+                <option key={value}>{value}</option>
+              ))}
+            </select>
+          )}
+          <select aria-label="Filter by tag" value={tag} onChange={(event) => setTag(event.target.value)}>
+            <option value="">All tags</option>
+            {tags.map((value) => (
+              <option key={value}>{value}</option>
+            ))}
+          </select>
           <select
             aria-label="Filter by canon status"
             value={status}
@@ -381,7 +421,7 @@ export function ArchivePage({ workspace, page, onOpen, onFavorite, onCreate }: S
       <div className="archive-caption">
         <span role="status">
           {results.length} {results.length === 1 ? 'ENTRY' : 'ENTRIES'}{' '}
-          {query || status !== 'All statuses' || favoritesOnly ? 'FOUND' : 'IN YOUR ARCHIVE'}
+          {hasFilters ? 'FOUND' : 'IN YOUR ARCHIVE'}
         </span>
         <span>{sort.toUpperCase()}</span>
       </div>
@@ -410,7 +450,7 @@ export function ArchivePage({ workspace, page, onOpen, onFavorite, onCreate }: S
                     <small>{entry.summary || 'A story waiting to be written.'}</small>
                   </span>
                   <span className="list-type">
-                    <TypeIcon type={entry.type} size={15} /> {entry.type}
+                    <TypeIcon type={entry.type} size={15} /> {displayType(entry)}
                   </span>
                   <Status status={entry.status} />
                   <span className="list-date">{formatRelative(entry.updatedAt)}</span>
@@ -434,21 +474,19 @@ export function ArchivePage({ workspace, page, onOpen, onFavorite, onCreate }: S
         )
       ) : (
         <EmptyState
-          title={
-            query || status !== 'All statuses' || favoritesOnly
-              ? 'No entries found'
-              : `No ${title.toLowerCase()} yet`
-          }
+          title={hasFilters ? 'No entries found' : `No ${title.toLowerCase()} yet`}
           description={
-            query || status !== 'All statuses' || favoritesOnly
+            hasFilters
               ? 'Try a different search or clear your filters.'
               : 'Start with a single idea. There is always more to discover.'
           }
-          action={query || status !== 'All statuses' || favoritesOnly ? 'Clear filters' : 'Create an entry'}
+          action={hasFilters ? 'Clear filters' : 'Create an entry'}
           onAction={() => {
-            if (query || status !== 'All statuses' || favoritesOnly) {
+            if (hasFilters) {
               setQuery('');
               setStatus('All statuses');
+              setTag('');
+              setFilterType('All types');
               setFavoritesOnly(false);
             } else onCreate(type);
           }}
@@ -608,13 +646,38 @@ export function CollectionsPage({
 }
 
 export function TimelinePage({ workspace, onOpen, onCreate }: SharedProps) {
-  const events = workspace.entries
-    .filter((entry) => entry.type === 'Event' && !entry.archivedAt)
-    .sort(
-      (a, b) =>
-        (a.eventOrder ?? Number.POSITIVE_INFINITY) - (b.eventOrder ?? Number.POSITIVE_INFINITY) ||
-        a.title.localeCompare(b.title),
-    );
+  const [direction, setDirection] = useState('Chronological');
+  const [era, setEra] = useState('');
+  const [calendar, setCalendar] = useState('');
+  const [tag, setTag] = useState('');
+  const [related, setRelated] = useState('');
+  const allEvents = workspace.entries.filter((entry) => entry.type === 'Event' && !entry.archivedAt);
+  const eras = [...new Set(allEvents.map((event) => event.eventEra).filter(Boolean))].sort();
+  const calendars = [...new Set(allEvents.map((event) => event.eventCalendar).filter(Boolean))].sort();
+  const tags = [...new Set(allEvents.flatMap((event) => event.tags))].sort();
+  const relatedIds = related
+    ? new Set(
+        workspace.relationships.flatMap((link) =>
+          link.sourceId === related ? [link.targetId] : link.targetId === related ? [link.sourceId] : [],
+        ),
+      )
+    : null;
+  const events = allEvents
+    .filter(
+      (event) =>
+        (!era || event.eventEra === era) &&
+        (!calendar || event.eventCalendar === calendar) &&
+        (!tag || event.tags.includes(tag)) &&
+        (!relatedIds || relatedIds.has(event.id)),
+    )
+    .sort((a, b) => {
+      // Events without an explicit order remain at the end in either direction.
+      if (a.eventOrder === null && b.eventOrder !== null) return 1;
+      if (b.eventOrder === null && a.eventOrder !== null) return -1;
+      if (a.eventOrder !== null && b.eventOrder !== null && a.eventOrder !== b.eventOrder)
+        return (a.eventOrder - b.eventOrder) * (direction === 'Chronological' ? 1 : -1);
+      return a.title.localeCompare(b.title);
+    });
   return (
     <>
       <div className="page-heading">
@@ -631,7 +694,7 @@ export function TimelinePage({ workspace, onOpen, onCreate }: SharedProps) {
           <Plus size={17} /> New event
         </button>
       </div>
-      {events.length ? (
+      {allEvents.length ? (
         <div className="timeline-wrap">
           <div className="timeline-intro">
             <span className="timeline-emblem">
@@ -640,34 +703,96 @@ export function TimelinePage({ workspace, onOpen, onCreate }: SharedProps) {
             <div>
               <strong>A history in the making</strong>
               <p>
-                Events are ordered by the timeline number you give them. Events without a number appear last.
+                Events follow their timeline number. Events without one remain last, even in reverse order.
               </p>
             </div>
           </div>
-          <div className="timeline-list">
-            {events.map((event, index) => (
-              <button className="timeline-event" key={event.id} onClick={() => onOpen(event.id)}>
-                <span className="timeline-dot" />
-                <span className="timeline-date">
-                  {event.eventDate || 'DATE UNKNOWN'}
-                  <small>EVENT {String(index + 1).padStart(2, '0')}</small>
-                </span>
-                <span className="timeline-content">
-                  <span className="timeline-image">
-                    <EntryImage entry={event} />
-                  </span>
-                  <span>
-                    <span className="timeline-status">
-                      <Status status={event.status} />
-                    </span>
-                    <strong>{event.title}</strong>
-                    <small>{event.summary}</small>
-                  </span>
-                  <ArrowUpRight size={17} />
-                </span>
-              </button>
-            ))}
+          <div className="timeline-filters" aria-label="Timeline filters">
+            <label>
+              Order
+              <select value={direction} onChange={(event) => setDirection(event.target.value)}>
+                <option>Chronological</option>
+                <option>Reverse chronological</option>
+              </select>
+            </label>
+            <label>
+              Era
+              <select value={era} onChange={(event) => setEra(event.target.value)}>
+                <option value="">All eras</option>
+                {eras.map((value) => (
+                  <option key={value}>{value}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Calendar
+              <select value={calendar} onChange={(event) => setCalendar(event.target.value)}>
+                <option value="">All calendars</option>
+                {calendars.map((value) => (
+                  <option key={value}>{value}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Tag
+              <select value={tag} onChange={(event) => setTag(event.target.value)}>
+                <option value="">All tags</option>
+                {tags.map((value) => (
+                  <option key={value}>{value}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Connected entry
+              <select value={related} onChange={(event) => setRelated(event.target.value)}>
+                <option value="">Any connection</option>
+                {workspace.entries
+                  .filter((entry) => !entry.archivedAt && entry.type !== 'Event')
+                  .map((entry) => (
+                    <option key={entry.id} value={entry.id}>
+                      {entry.title}
+                    </option>
+                  ))}
+              </select>
+            </label>
           </div>
+          {events.length ? (
+            <div className="timeline-list">
+              {events.map((event, index) => (
+                <button className="timeline-event" key={event.id} onClick={() => onOpen(event.id)}>
+                  <span className="timeline-dot" />
+                  <span className="timeline-date">
+                    {event.eventDate || 'DATE UNKNOWN'}
+                    {event.eventEndDate ? ` — ${event.eventEndDate}` : ''}
+                    <small>
+                      {[
+                        event.datePrecision !== 'Unspecified' ? event.datePrecision : '',
+                        event.eventEra,
+                        event.eventCalendar,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ') || `EVENT ${String(index + 1).padStart(2, '0')}`}
+                    </small>
+                  </span>
+                  <span className="timeline-content">
+                    <span className="timeline-image">
+                      <EntryImage entry={event} />
+                    </span>
+                    <span>
+                      <span className="timeline-status">
+                        <Status status={event.status} />
+                      </span>
+                      <strong>{event.title}</strong>
+                      <small>{event.summary}</small>
+                    </span>
+                    <ArrowUpRight size={17} />
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="empty-inline timeline-empty">No events match these filters.</p>
+          )}
         </div>
       ) : (
         <EmptyState
@@ -688,11 +813,29 @@ export function RelationshipsPage({
 }: SharedProps & { onConnect: (id: string) => void }) {
   const active = workspace.entries.filter((entry) => !entry.archivedAt);
   const [selectedId, setSelectedId] = useState(active[0]?.id ?? '');
+  const [graphQuery, setGraphQuery] = useState('');
+  const [relationshipType, setRelationshipType] = useState('');
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const drag = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const selected = active.find((entry) => entry.id === selectedId) ?? active[0];
   const ids = new Set(active.map((entry) => entry.id));
-  const relationships = workspace.relationships.filter(
+  const allRelationships = workspace.relationships.filter(
     (link) => ids.has(link.sourceId) && ids.has(link.targetId),
   );
+  const relationshipTypes = [...new Set(allRelationships.map((link) => link.type))].sort();
+  const relationships = allRelationships.filter(
+    (link) => !relationshipType || link.type === relationshipType,
+  );
+  const matchingEntries = active.filter((entry) =>
+    [entry.title, ...entry.aliases].some((value) =>
+      value.toLocaleLowerCase().includes(graphQuery.trim().toLocaleLowerCase()),
+    ),
+  );
+  const focusOptions =
+    selected && !matchingEntries.some((entry) => entry.id === selected.id)
+      ? [selected, ...matchingEntries]
+      : matchingEntries;
   const links = selected
     ? relationships.filter((link) => link.sourceId === selected.id || link.targetId === selected.id)
     : [];
@@ -705,6 +848,11 @@ export function RelationshipsPage({
       ].slice(0, 12)
     : [];
   const [linkPage, setLinkPage] = useState(1);
+  useEffect(() => setLinkPage(1), [relationshipType]);
+  useEffect(() => {
+    if (relationshipType && !workspace.relationships.some((link) => link.type === relationshipType))
+      setRelationshipType('');
+  }, [workspace.relationships, relationshipType]);
   const linkPages = Math.max(1, Math.ceil(relationships.length / 30));
   const safeLinkPage = Math.min(linkPage, linkPages);
   const visibleLinks = relationships.slice((safeLinkPage - 1) * 30, safeLinkPage * 30);
@@ -716,6 +864,23 @@ export function RelationshipsPage({
       return [entry.id, { x: 450 + Math.cos(angle) * 285, y: 225 + Math.sin(angle) * 155 }] as const;
     }),
   );
+  const viewWidth = 900 / zoom;
+  const viewHeight = 450 / zoom;
+  function exportGraph() {
+    const data = {
+      universe: workspace.universe.name,
+      entries: active.map((entry) => ({ id: entry.id, title: entry.title, type: displayType(entry) })),
+      relationships,
+    };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'mythos-relationship-web.json';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
   return (
     <>
       <div className="page-heading">
@@ -736,6 +901,95 @@ export function RelationshipsPage({
         <>
           <div className="relationship-layout">
             <div className="graph-card">
+              <div className="graph-controls">
+                <label>
+                  Find an entry
+                  <input
+                    value={graphQuery}
+                    onChange={(event) => setGraphQuery(event.target.value)}
+                    placeholder="Search names or aliases"
+                  />
+                </label>
+                <label>
+                  Focus entry
+                  <select value={selected.id} onChange={(event) => setSelectedId(event.target.value)}>
+                    {focusOptions.map((entry) => (
+                      <option key={entry.id} value={entry.id}>
+                        {entry.title}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Relationship type
+                  <select
+                    value={relationshipType}
+                    onChange={(event) => setRelationshipType(event.target.value)}
+                  >
+                    <option value="">All relationship types</option>
+                    {relationshipTypes.map((type) => (
+                      <option key={type}>{type}</option>
+                    ))}
+                  </select>
+                </label>
+                <button className="button button-subtle" onClick={exportGraph}>
+                  <ArrowDownToLine size={14} /> Export graph data
+                </button>
+              </div>
+              <div className="graph-movement" role="group" aria-label="Graph view controls">
+                <button
+                  className="button button-subtle"
+                  onClick={() => setZoom((value) => Math.max(0.75, value - 0.25))}
+                  aria-label="Zoom out"
+                >
+                  −
+                </button>
+                <span>{Math.round(zoom * 100)}%</span>
+                <button
+                  className="button button-subtle"
+                  onClick={() => setZoom((value) => Math.min(2.5, value + 0.25))}
+                  aria-label="Zoom in"
+                >
+                  +
+                </button>
+                <button
+                  className="button button-subtle"
+                  onClick={() => setPan((value) => ({ ...value, x: value.x - 80 / zoom }))}
+                  aria-label="Pan graph left"
+                >
+                  ←
+                </button>
+                <button
+                  className="button button-subtle"
+                  onClick={() => setPan((value) => ({ ...value, y: value.y - 60 / zoom }))}
+                  aria-label="Pan graph up"
+                >
+                  ↑
+                </button>
+                <button
+                  className="button button-subtle"
+                  onClick={() => setPan((value) => ({ ...value, y: value.y + 60 / zoom }))}
+                  aria-label="Pan graph down"
+                >
+                  ↓
+                </button>
+                <button
+                  className="button button-subtle"
+                  onClick={() => setPan((value) => ({ ...value, x: value.x + 80 / zoom }))}
+                  aria-label="Pan graph right"
+                >
+                  →
+                </button>
+                <button
+                  className="text-button"
+                  onClick={() => {
+                    setZoom(1);
+                    setPan({ x: 0, y: 0 });
+                  }}
+                >
+                  Reset view
+                </button>
+              </div>
               <div className="graph-top">
                 <span>
                   <CircleDot size={15} /> {active.length} ENTRIES <i /> {relationships.length} CONNECTIONS
@@ -744,9 +998,29 @@ export function RelationshipsPage({
               </div>
               <svg
                 className="relationship-graph"
-                viewBox="0 0 900 450"
+                viewBox={`${(900 - viewWidth) / 2 + pan.x} ${(450 - viewHeight) / 2 + pan.y} ${viewWidth} ${viewHeight}`}
                 role="group"
-                aria-label="Relationship diagram. Use the list below to explore connections."
+                aria-label="Relationship diagram. Drag to pan or use the view controls and list below."
+                onPointerDown={(event) => {
+                  if (event.button !== 0 || (event.target as Element).closest('.graph-node')) return;
+                  drag.current = { x: event.clientX, y: event.clientY, panX: pan.x, panY: pan.y };
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                }}
+                onPointerMove={(event) => {
+                  if (!drag.current) return;
+                  const bounds = event.currentTarget.getBoundingClientRect();
+                  if (!bounds.width || !bounds.height) return;
+                  setPan({
+                    x: drag.current.panX - ((event.clientX - drag.current.x) * viewWidth) / bounds.width,
+                    y: drag.current.panY - ((event.clientY - drag.current.y) * viewHeight) / bounds.height,
+                  });
+                }}
+                onPointerUp={() => {
+                  drag.current = null;
+                }}
+                onPointerCancel={() => {
+                  drag.current = null;
+                }}
               >
                 <defs>
                   <radialGradient id="graphGlow">
@@ -863,7 +1137,7 @@ export function RelationshipsPage({
                 <EntryImage entry={selected} />
               </div>
               <div className="graph-inspector-type">
-                <TypeIcon type={selected.type} size={14} /> {selected.type}
+                <TypeIcon type={selected.type} size={14} /> {displayType(selected)}
               </div>
               <h2>{selected.title}</h2>
               <p>{selected.summary || 'A story waiting to be written.'}</p>
@@ -966,22 +1240,31 @@ export function RelationshipsPage({
 
 export function SettingsPage({
   workspace,
+  cloud,
+  storageBlocked,
   onEditUniverse,
   onExportJson,
   onExportMarkdown,
+  onExportZip,
   onImport,
+  onImportMarkdown,
   onRestore,
   onStartFresh,
 }: {
   workspace: Workspace;
+  cloud: CloudArchive;
+  storageBlocked: boolean;
   onEditUniverse: () => void;
   onExportJson: () => void;
   onExportMarkdown: () => void;
+  onExportZip: () => void;
   onImport: (event: ChangeEvent<HTMLInputElement>) => void;
+  onImportMarkdown: (event: ChangeEvent<HTMLInputElement>) => void;
   onRestore: (id: string) => void;
   onStartFresh: () => void;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
+  const markdownRef = useRef<HTMLInputElement>(null);
   const archived = workspace.entries.filter((entry) => entry.archivedAt);
   return (
     <>
@@ -996,6 +1279,8 @@ export function SettingsPage({
       </div>
       <div className="settings-layout">
         <div className="settings-main">
+          <CloudSettings cloud={cloud} storageBlocked={storageBlocked} />
+          <ShareSettings workspace={workspace} cloud={cloud} storageBlocked={storageBlocked} />
           <section className="settings-card">
             <div className="settings-title">
               <span className="settings-icon">
@@ -1028,7 +1313,8 @@ export function SettingsPage({
             </div>
             <p className="settings-description">
               Download a JSON backup to restore the entire archive, including connections, collections, and
-              revisions. Markdown exports a readable copy of active entries.
+              revisions. Markdown and ZIP exports are readable copies of active entries; only JSON is a
+              complete backup.
             </p>
             <div className="settings-actions">
               <button className="button button-subtle" onClick={onExportJson}>
@@ -1037,6 +1323,21 @@ export function SettingsPage({
               <button className="button button-subtle" onClick={onExportMarkdown}>
                 <FileText size={15} /> Export Markdown
               </button>
+              <button className="button button-subtle" onClick={onExportZip}>
+                <ArrowDownToLine size={15} /> Export Markdown ZIP
+              </button>
+              <button className="button button-subtle" onClick={() => markdownRef.current?.click()}>
+                <Upload size={15} /> Import Markdown
+              </button>
+              <input
+                className="sr-only"
+                type="file"
+                tabIndex={-1}
+                accept="text/markdown,.md,.markdown"
+                aria-label="Choose a Markdown file"
+                ref={markdownRef}
+                onChange={onImportMarkdown}
+              />
               <button className="button button-subtle" onClick={() => fileRef.current?.click()}>
                 <Upload size={15} /> Restore backup
               </button>
@@ -1106,13 +1407,16 @@ export function SettingsPage({
             <p className="eyebrow">ABOUT THIS ARCHIVE</p>
             <h3>Kept close to home.</h3>
             <p>
-              Changes are saved in this browser on this device. Clearing browser data can remove your archive,
-              so keep a JSON backup.
+              A local copy is saved in this browser on this device. Clearing browser data can remove it, so
+              keep a JSON backup.
             </p>
             <div className="storage-separator" />
-            <p>Sign-in, cloud sync, and collaboration are not connected in this first build.</p>
+            <p>
+              Cloud sync is optional. Universes are private to their owner unless selected entries are
+              explicitly shared through a read-only link. Collaborative editing is not yet available.
+            </p>
             <div className="storage-footer">
-              <span /> LOCAL WORKSPACE
+              <span /> {cloud.active ? 'CLOUD CONNECTED' : 'LOCAL WORKSPACE'}
             </div>
           </div>
           <div className="settings-quote">

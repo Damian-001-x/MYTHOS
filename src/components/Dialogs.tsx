@@ -31,7 +31,10 @@ import { Modal } from './Modal';
 import { EntryImage, Status, TypeIcon } from './Visuals';
 import {
   canonStatuses,
+  datePrecisions,
+  displayType,
   entryTypes,
+  fieldTemplates,
   formatRelative,
   searchEntries,
   snapshotEntry,
@@ -64,33 +67,48 @@ function useGuardedClose(dirty: boolean, onClose: () => void) {
 const emptySnapshot = (type: EntryType): EntrySnapshot => ({
   title: '',
   type,
+  customType: '',
+  aliases: [],
+  fields: [],
   summary: '',
   body: '',
   status: 'Draft',
   tags: [],
   image: '',
   eventDate: '',
+  eventEndDate: '',
+  datePrecision: 'Unspecified',
+  eventCalendar: '',
+  eventEra: '',
   eventOrder: null,
 });
 
 export function EntryEditor({
   entry,
+  entries,
+  draft,
   defaultType,
   onClose,
   onSave,
 }: {
   entry?: Entry;
+  entries: Entry[];
+  draft?: Pick<EntrySnapshot, 'title' | 'body'>;
   defaultType: EntryType;
   onClose: () => void;
   onSave: (entry: EntrySnapshot) => string | null;
 }) {
-  const [form, setForm] = useState<EntrySnapshot>(entry ? snapshotEntry(entry) : emptySnapshot(defaultType));
+  const [form, setForm] = useState<EntrySnapshot>(
+    entry ? snapshotEntry(entry) : { ...emptySnapshot(defaultType), ...draft },
+  );
   const [tags, setTags] = useState(form.tags.join(', '));
+  const [aliases, setAliases] = useState(form.aliases.join(', '));
+  const [linkTarget, setLinkTarget] = useState('');
   const [error, setError] = useState('');
   const [imageLoading, setImageLoading] = useState(false);
-  const original = useRef(JSON.stringify({ form, tags }));
+  const original = useRef(draft ? '' : JSON.stringify({ form, tags, aliases }));
   const guardedClose = useGuardedClose(
-    imageLoading || JSON.stringify({ form, tags }) !== original.current,
+    imageLoading || JSON.stringify({ form, tags, aliases }) !== original.current,
     onClose,
   );
   const fileRef = useRef<HTMLInputElement>(null);
@@ -115,7 +133,32 @@ export function EntryEditor({
       setError('Use up to 20 tags, each 40 characters or fewer.');
       return;
     }
-    const parsed = snapshotSchema.safeParse({ ...form, title: form.title.trim(), tags: cleanedTags });
+    const cleanedAliases = [
+      ...new Set(
+        aliases
+          .split(',')
+          .map((alias) => alias.trim())
+          .filter(Boolean),
+      ),
+    ];
+    if (cleanedAliases.length > 20 || cleanedAliases.some((alias) => alias.length > 80)) {
+      setError('Use up to 20 aliases, each 80 characters or fewer.');
+      return;
+    }
+    const cleanedFields = form.fields
+      .filter((field) => field.label.trim() || field.value.trim())
+      .map((field) => ({ label: field.label.trim(), value: field.value }));
+    if (cleanedFields.some((field) => !field.label)) {
+      setError('Give each structured detail a name.');
+      return;
+    }
+    const parsed = snapshotSchema.safeParse({
+      ...form,
+      title: form.title.trim(),
+      tags: cleanedTags,
+      aliases: cleanedAliases,
+      fields: cleanedFields,
+    });
     if (!parsed.success) {
       setError('Check the entry fields and enter a finite timeline number.');
       return;
@@ -201,6 +244,29 @@ export function EntryEditor({
               ))}
             </select>
           </label>
+          {form.type === 'Custom' && (
+            <label className="field field-wide">
+              <span>
+                Custom type name <small>optional</small>
+              </span>
+              <input
+                maxLength={60}
+                value={form.customType}
+                onChange={(e) => update('customType', e.target.value)}
+                placeholder="e.g. Deity, vehicle, or bloodline"
+              />
+            </label>
+          )}
+          <label className="field field-wide">
+            <span>
+              Aliases <small>separated by commas</small>
+            </span>
+            <input
+              value={aliases}
+              onChange={(e) => setAliases(e.target.value)}
+              placeholder="Alternate names and titles"
+            />
+          </label>
           <label className="field field-wide">
             <span>Short description</span>
             <input
@@ -234,6 +300,50 @@ export function EntryEditor({
                   placeholder="e.g. 842"
                 />
               </label>
+              <label className="field">
+                <span>Date precision</span>
+                <select
+                  value={form.datePrecision}
+                  onChange={(e) => update('datePrecision', e.target.value as EntrySnapshot['datePrecision'])}
+                >
+                  {datePrecisions.map((precision) => (
+                    <option key={precision}>{precision}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>
+                  End date <small>optional</small>
+                </span>
+                <input
+                  maxLength={120}
+                  value={form.eventEndDate}
+                  onChange={(e) => update('eventEndDate', e.target.value)}
+                  placeholder="For a range or ongoing event"
+                />
+              </label>
+              <label className="field">
+                <span>
+                  Era <small>optional</small>
+                </span>
+                <input
+                  maxLength={120}
+                  value={form.eventEra}
+                  onChange={(e) => update('eventEra', e.target.value)}
+                  placeholder="e.g. Third Age"
+                />
+              </label>
+              <label className="field">
+                <span>
+                  Calendar <small>optional</small>
+                </span>
+                <input
+                  maxLength={120}
+                  value={form.eventCalendar}
+                  onChange={(e) => update('eventCalendar', e.target.value)}
+                  placeholder="e.g. Royal Calendar"
+                />
+              </label>
             </>
           )}
           <div className="field field-wide">
@@ -255,6 +365,45 @@ export function EntryEditor({
               </button>
               <span>MARKDOWN</span>
             </div>
+            {entries.some((item) => !item.archivedAt && item.id !== entry?.id) && (
+              <div className="entry-link-picker">
+                <label htmlFor="insert-entry-link">Insert entry mention</label>
+                <select
+                  id="insert-entry-link"
+                  value={linkTarget}
+                  onChange={(event) => setLinkTarget(event.target.value)}
+                >
+                  <option value="">Choose an entry…</option>
+                  {entries
+                    .filter((item) => !item.archivedAt && item.id !== entry?.id)
+                    .map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.title} · {displayType(item)}
+                      </option>
+                    ))}
+                </select>
+                <button
+                  type="button"
+                  className="button button-subtle"
+                  disabled={!linkTarget}
+                  onClick={() => {
+                    const target = entries.find((item) => item.id === linkTarget);
+                    const textarea = bodyRef.current;
+                    if (!target || !textarea) return;
+                    const start = textarea.selectionStart;
+                    const end = textarea.selectionEnd;
+                    const mention = `[${target.title.replace(/[\[\]]/g, '')}](#entry:${encodeURIComponent(target.id)})`;
+                    update('body', `${form.body.slice(0, start)}${mention}${form.body.slice(end)}`);
+                    requestAnimationFrame(() => {
+                      textarea.focus();
+                      textarea.setSelectionRange(start + mention.length, start + mention.length);
+                    });
+                  }}
+                >
+                  Insert
+                </button>
+              </div>
+            )}
             <textarea
               id="entry-body"
               ref={bodyRef}
@@ -265,6 +414,92 @@ export function EntryEditor({
               placeholder="What should your future self know about this?"
             />
           </div>
+          <details className="structured-fields field-wide">
+            <summary>
+              Structured details <small>optional · {form.fields.length} fields</small>
+            </summary>
+            <p>Add your own fields or start with a suggested {form.type.toLowerCase()} template.</p>
+            {form.fields.map((field, index) => (
+              <div className="structured-field-row" key={index}>
+                <label className="field">
+                  <span>Detail name</span>
+                  <input
+                    aria-label={`Detail ${index + 1} name`}
+                    maxLength={60}
+                    value={field.label}
+                    onChange={(event) =>
+                      update(
+                        'fields',
+                        form.fields.map((item, position) =>
+                          position === index ? { ...item, label: event.target.value } : item,
+                        ),
+                      )
+                    }
+                    placeholder="e.g. Origin"
+                  />
+                </label>
+                <label className="field">
+                  <span>Value</span>
+                  <textarea
+                    aria-label={`Detail ${index + 1} value`}
+                    rows={2}
+                    maxLength={2000}
+                    value={field.value}
+                    onChange={(event) =>
+                      update(
+                        'fields',
+                        form.fields.map((item, position) =>
+                          position === index ? { ...item, value: event.target.value } : item,
+                        ),
+                      )
+                    }
+                    placeholder="Add a detail"
+                  />
+                </label>
+                <button
+                  className="icon-button"
+                  type="button"
+                  aria-label={`Remove detail ${index + 1}`}
+                  onClick={() =>
+                    update(
+                      'fields',
+                      form.fields.filter((_, position) => position !== index),
+                    )
+                  }
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            ))}
+            <div className="structured-actions">
+              <button
+                type="button"
+                className="button button-subtle"
+                disabled={form.fields.length >= 30}
+                onClick={() => update('fields', [...form.fields, { label: '', value: '' }])}
+              >
+                <Plus size={15} /> Add detail
+              </button>
+              {fieldTemplates[form.type].length > 0 && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => {
+                    const existing = new Set(
+                      form.fields.map((field) => field.label.trim().toLocaleLowerCase()),
+                    );
+                    const additions = fieldTemplates[form.type]
+                      .filter((label) => !existing.has(label.toLocaleLowerCase()))
+                      .slice(0, 30 - form.fields.length)
+                      .map((label) => ({ label, value: '' }));
+                    update('fields', [...form.fields, ...additions]);
+                  }}
+                >
+                  Use suggested fields
+                </button>
+              )}
+            </div>
+          </details>
           <label className="field field-wide">
             <span>
               Tags <small>separated by commas</small>
@@ -418,6 +653,7 @@ export function EntryDetail({
   const overviewTab = useRef<HTMLButtonElement>(null);
   const historyTab = useRef<HTMLButtonElement>(null);
   const links = relationships.filter((link) => link.sourceId === entry.id || link.targetId === entry.id);
+  const populatedFields = entry.fields.filter((field) => field.value.trim());
   function navigateTabs(event: KeyboardEvent<HTMLDivElement>) {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
@@ -435,7 +671,7 @@ export function EntryDetail({
   return (
     <Modal
       title={entry.title}
-      eyebrow={`${entry.type.toUpperCase()} · ${entry.archivedAt ? 'ARCHIVED' : 'CODEX ENTRY'}`}
+      eyebrow={`${displayType(entry).toUpperCase()} · ${entry.archivedAt ? 'ARCHIVED' : 'CODEX ENTRY'}`}
       onClose={onClose}
       drawer
     >
@@ -507,10 +743,32 @@ export function EntryDetail({
             tabIndex={0}
             hidden={tab !== 'overview'}
           >
-            {entry.eventDate && (
+            {(entry.eventDate || entry.datePrecision === 'Unknown') && (
               <div className="detail-date">
-                <Clock3 size={15} /> {entry.eventDate}
+                <Clock3 size={15} /> {entry.eventDate || 'Date unknown'}
+                {entry.eventEndDate ? ` — ${entry.eventEndDate}` : ''}
+                {entry.datePrecision !== 'Unspecified' ? ` · ${entry.datePrecision}` : ''}
+                {entry.eventEra ? ` · ${entry.eventEra}` : ''}
+                {entry.eventCalendar ? ` · ${entry.eventCalendar}` : ''}
               </div>
+            )}
+            {entry.aliases.length > 0 && (
+              <p className="detail-aliases">
+                <strong>Also known as</strong> {entry.aliases.join(', ')}
+              </p>
+            )}
+            {populatedFields.length > 0 && (
+              <>
+                <h3>DETAILS</h3>
+                <dl className="detail-fields">
+                  {populatedFields.map((field, index) => (
+                    <div key={`${field.label}-${index}`}>
+                      <dt>{field.label}</dt>
+                      <dd>{field.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </>
             )}
             <h3>THE STORY SO FAR</h3>
             <div className="detail-body">
@@ -518,11 +776,26 @@ export function EntryDetail({
                 <Suspense fallback={<span>Loading notes…</span>}>
                   <ReactMarkdown
                     components={{
-                      a: ({ href, children }) => (
-                        <a href={href} target="_blank" rel="noopener noreferrer">
-                          {children}
-                        </a>
-                      ),
+                      a: ({ href, children }) => {
+                        if (href?.startsWith('#entry:')) {
+                          const target = entries.find(
+                            (item) => `#entry:${encodeURIComponent(item.id)}` === href,
+                          );
+                          return target ? (
+                            <button className="inline-entry-link" onClick={() => onOpenEntry(target.id)}>
+                              {target.title}
+                              {target.archivedAt ? ' (archived)' : ''}
+                            </button>
+                          ) : (
+                            <span className="broken-link">{children} (missing entry)</span>
+                          );
+                        }
+                        return (
+                          <a href={href} target="_blank" rel="noopener noreferrer">
+                            {children}
+                          </a>
+                        );
+                      },
                       img: ({ alt }) => (
                         <span className="markdown-image-note">[Image omitted{alt ? `: ${alt}` : ''}]</span>
                       ),
@@ -612,16 +885,85 @@ export function EntryDetail({
             {entry.revisions.length ? (
               <div className="revision-list">
                 {entry.revisions.map((revision) => (
-                  <div key={revision.id} className="revision-row">
-                    <span>
-                      <strong>{revision.snapshot.title}</strong>
-                      <small>
-                        {new Date(revision.savedAt).toLocaleString()} · {revision.snapshot.status}
-                      </small>
-                    </span>
-                    <button className="text-button" onClick={() => onRestoreRevision(revision.id)}>
-                      Restore
-                    </button>
+                  <div key={revision.id} className="revision-item">
+                    <div className="revision-row">
+                      <span>
+                        <strong>{revision.snapshot.title}</strong>
+                        <small>
+                          {new Date(revision.savedAt).toLocaleString()} · {revision.snapshot.status}
+                        </small>
+                      </span>
+                      <button className="text-button" onClick={() => onRestoreRevision(revision.id)}>
+                        Restore
+                      </button>
+                    </div>
+                    <details className="revision-compare">
+                      <summary>Compare with current</summary>
+                      {(
+                        [
+                          ['Title', revision.snapshot.title, entry.title],
+                          ['Type', displayType(revision.snapshot), displayType(entry)],
+                          ['Status', revision.snapshot.status, entry.status],
+                          ['Summary', revision.snapshot.summary, entry.summary],
+                          ['Story & notes', revision.snapshot.body, entry.body],
+                          ['Aliases', revision.snapshot.aliases.join(', '), entry.aliases.join(', ')],
+                          ['Tags', revision.snapshot.tags.join(', '), entry.tags.join(', ')],
+                          [
+                            'Details',
+                            revision.snapshot.fields
+                              .map((field) => `${field.label}: ${field.value}`)
+                              .join('\n'),
+                            entry.fields.map((field) => `${field.label}: ${field.value}`).join('\n'),
+                          ],
+                          [
+                            'Date',
+                            [
+                              revision.snapshot.eventDate,
+                              revision.snapshot.eventEndDate,
+                              revision.snapshot.datePrecision,
+                              revision.snapshot.eventEra,
+                              revision.snapshot.eventCalendar,
+                              revision.snapshot.eventOrder,
+                            ].join(' · '),
+                            [
+                              entry.eventDate,
+                              entry.eventEndDate,
+                              entry.datePrecision,
+                              entry.eventEra,
+                              entry.eventCalendar,
+                              entry.eventOrder,
+                            ].join(' · '),
+                          ],
+                          [
+                            'Cover',
+                            revision.snapshot.image === entry.image
+                              ? 'Unchanged'
+                              : revision.snapshot.image
+                                ? 'Earlier image'
+                                : 'No image',
+                            revision.snapshot.image === entry.image
+                              ? 'Unchanged'
+                              : entry.image
+                                ? 'Current image'
+                                : 'No image',
+                          ],
+                        ] as [string, string, string][]
+                      )
+                        .filter(([, before, after]) => before !== after)
+                        .map(([label, before, after]) => (
+                          <div className="revision-difference" key={label}>
+                            <strong>{label}</strong>
+                            <div>
+                              <span>Earlier</span>
+                              <p>{before || '—'}</p>
+                            </div>
+                            <div>
+                              <span>Current</span>
+                              <p>{after || '—'}</p>
+                            </div>
+                          </div>
+                        ))}
+                    </details>
                   </div>
                 ))}
               </div>

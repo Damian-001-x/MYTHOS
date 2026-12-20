@@ -3,13 +3,15 @@ import {
   Castle,
   Crown,
   Gem,
+  PawPrint,
+  PenLine,
   Sparkles,
   Star,
   Swords,
   UserRound,
   type LucideIcon,
 } from 'lucide-react';
-import { formatRelative, type Entry, type EntryType } from '../lib/archive';
+import { displayType, formatRelative, type Entry, type EntryType } from '../lib/archive';
 
 export const entryIcons: Record<EntryType, LucideIcon> = {
   Character: UserRound,
@@ -19,6 +21,8 @@ export const entryIcons: Record<EntryType, LucideIcon> = {
   Artifact: Gem,
   Lore: BookOpen,
   Event: Swords,
+  Species: PawPrint,
+  Custom: PenLine,
 };
 
 export function MythosMark({ size = 38 }: { size?: number }) {
@@ -90,7 +94,7 @@ export function EntryCard({
           <EntryImage entry={entry} />
           <span className="image-shade" />
           <span className="card-type">
-            <TypeIcon type={entry.type} size={13} /> {entry.type}
+            <TypeIcon type={entry.type} size={13} /> {displayType(entry)}
           </span>
         </div>
         <div className="entry-card-content">
