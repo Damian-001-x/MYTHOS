@@ -43,6 +43,8 @@ import {
 import { MythosMark } from './components/Visuals';
 import { cloudStatus } from './components/CloudSettings';
 import { useCloudArchive, type CloudArchive } from './hooks/useCloudArchive';
+import { removeDraft, type DraftCleanup, type RecoverableDraft } from './lib/drafts';
+import { makeEntriesCsv, makeStaticHtml } from './lib/exports';
 import {
   addRelationship,
   createBlankWorkspace,
@@ -50,6 +52,7 @@ import {
   createSampleWorkspace,
   makeMarkdown,
   restoreRevision,
+  snapshotEntry,
   STORAGE_KEY,
   updateEntry,
   workspaceLimits,
@@ -84,21 +87,41 @@ const currentPage = (): Page => {
 
 function loadWorkspace(): {
   workspace: Workspace;
+  draftScope: string;
   recovery: string | null;
   error: string;
   baseline: string | null;
 } {
+  const freshScope = createId();
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { workspace: createSampleWorkspace(), recovery: null, error: '', baseline: null };
+    if (!raw)
+      return {
+        workspace: createSampleWorkspace(),
+        draftScope: freshScope,
+        recovery: null,
+        error: '',
+        baseline: null,
+      };
     try {
-      const result = workspaceSchema.safeParse(JSON.parse(raw));
-      if (result.success) return { workspace: result.data, recovery: null, error: '', baseline: raw };
+      const decoded: unknown = JSON.parse(raw);
+      const scope =
+        decoded &&
+        typeof decoded === 'object' &&
+        '_localDraftScope' in decoded &&
+        typeof decoded._localDraftScope === 'string' &&
+        /^[a-z0-9-]{1,100}$/i.test(decoded._localDraftScope)
+          ? decoded._localDraftScope
+          : freshScope;
+      const result = workspaceSchema.safeParse(decoded);
+      if (result.success)
+        return { workspace: result.data, draftScope: scope, recovery: null, error: '', baseline: raw };
     } catch {
       /* Preserve the original bytes for recovery below. */
     }
     return {
       workspace: createSampleWorkspace(),
+      draftScope: freshScope,
       recovery: raw,
       error:
         'The saved archive could not be read. It has not been overwritten; download the recovery file before restoring a backup.',
@@ -107,6 +130,7 @@ function loadWorkspace(): {
   } catch {
     return {
       workspace: createSampleWorkspace(),
+      draftScope: freshScope,
       recovery: null,
       error: 'Browser storage is unavailable. Changes may not be saved; export a backup before leaving.',
       baseline: null,
@@ -286,10 +310,12 @@ function Sidebar({
 export default function App() {
   const [initial] = useState(loadWorkspace);
   const [workspace, setWorkspace] = useState(initial.workspace);
+  const [draftScope, setDraftScope] = useState(initial.draftScope);
   const [recovery, setRecovery] = useState<string | null>(initial.recovery);
   const [storageError, setStorageError] = useState(initial.error);
   const [storageConflict, setStorageConflict] = useState(false);
   const lastStored = useRef<string | null>(initial.baseline);
+  const pendingDraftCleanup = useRef(new Map<string, DraftCleanup & { entryId: string; snapshot: string }>());
   const [page, setPage] = useState<Page>(currentPage);
   const [mobileNav, setMobileNav] = useState(false);
   const menuRef = useRef<HTMLButtonElement>(null);
@@ -299,6 +325,7 @@ export default function App() {
     entry?: Entry;
     type: EntryType;
     draft?: Pick<EntrySnapshot, 'title' | 'body'>;
+    recovered?: RecoverableDraft;
   } | null>(null);
   const [connectId, setConnectId] = useState<string | null>(null);
   const [collectionEditor, setCollectionEditor] = useState<{ collection?: Collection } | null>(null);
@@ -310,6 +337,7 @@ export default function App() {
     // Keep the value observed before the network request. If another tab writes
     // during the request, the local save effect must not overwrite its changes.
     if (expectedStored !== undefined) lastStored.current = expectedStored;
+    setDraftScope(createId());
     setRecovery(null);
     setStorageConflict(false);
     setSelectedId(null);
@@ -335,7 +363,8 @@ export default function App() {
   useEffect(() => {
     if (recovery !== null || storageConflict) return;
     try {
-      const serialized = JSON.stringify(workspace);
+      // The draft scope is browser-only metadata, not part of cloud archives or JSON exports.
+      const serialized = JSON.stringify({ ...workspace, _localDraftScope: draftScope });
       const currentValue = localStorage.getItem(STORAGE_KEY);
       // Do not overwrite a newer value from another tab with this tab's stale state.
       if (currentValue !== lastStored.current && currentValue !== serialized) {
@@ -347,13 +376,22 @@ export default function App() {
       }
       localStorage.setItem(STORAGE_KEY, serialized);
       lastStored.current = serialized;
+      // Keep a draft until the exact saved entry is durable. Never remove a
+      // newer draft that another tab wrote while this save was in flight.
+      for (const [key, pending] of pendingDraftCleanup.current) {
+        const entry = workspace.entries.find((item) => item.id === pending.entryId);
+        if (entry && JSON.stringify(snapshotEntry(entry)) === pending.snapshot) {
+          removeDraft(key, pending.raw);
+        }
+        pendingDraftCleanup.current.delete(key);
+      }
       setStorageError('');
     } catch {
       setStorageError(
         'Could not save to browser storage. Your changes are only in memory; export a JSON backup before leaving.',
       );
     }
-  }, [workspace, recovery, storageConflict]);
+  }, [workspace, draftScope, recovery, storageConflict]);
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.key === STORAGE_KEY && event.newValue !== lastStored.current) {
@@ -470,9 +508,11 @@ export default function App() {
   const selected = workspace.entries.find((entry) => entry.id === selectedId);
   const connectSource = workspace.entries.find((entry) => entry.id === connectId);
 
-  function saveEntry(snapshot: EntrySnapshot) {
+  function saveEntry(snapshot: EntrySnapshot, cleanups: DraftCleanup[] = []) {
     const now = new Date().toISOString();
+    let entryId: string;
     if (editor?.entry) {
+      entryId = editor.entry.id;
       setWorkspace((current) => ({
         ...current,
         entries: current.entries.map((entry) =>
@@ -494,9 +534,17 @@ export default function App() {
         archivedAt: null,
         revisions: [],
       };
+      entryId = entry.id;
       setWorkspace((current) => ({ ...current, entries: [entry, ...current.entries] }));
       setSelectedId(entry.id);
       notify('A new story has been added.');
+    }
+    for (const cleanup of cleanups) {
+      pendingDraftCleanup.current.set(cleanup.key, {
+        ...cleanup,
+        entryId,
+        snapshot: JSON.stringify(snapshot),
+      });
     }
     setEditor(null);
     return null;
@@ -574,6 +622,14 @@ export default function App() {
     download('mythos-codex-archive.md', makeMarkdown(workspace), 'text/markdown;charset=utf-8');
     notify('Markdown archive downloaded.');
   }
+  function exportHtml() {
+    download('mythos-codex-archive.html', makeStaticHtml(workspace), 'text/html;charset=utf-8');
+    notify('Readable HTML archive downloaded.');
+  }
+  function exportCsv(entries: Entry[]) {
+    download('mythos-codex-entries.csv', makeEntriesCsv(entries), 'text/csv;charset=utf-8');
+    notify('Filtered entry list downloaded as CSV.');
+  }
   async function exportZip() {
     notify('Preparing your Markdown ZIP…');
     try {
@@ -634,6 +690,7 @@ export default function App() {
   }
   function authorizeReplacement() {
     cloud.disconnect();
+    setDraftScope(createId());
     try {
       lastStored.current = localStorage.getItem(STORAGE_KEY);
     } catch {
@@ -667,6 +724,7 @@ export default function App() {
     onFavorite: toggleFavorite,
     onCreate: createEntry,
     onNavigate: navigate,
+    onExportCsv: exportCsv,
   };
   return (
     <div className="app-shell">
@@ -786,10 +844,12 @@ export default function App() {
               onEditUniverse={() => setUniverseEditor(true)}
               onExportJson={exportJson}
               onExportMarkdown={exportMarkdown}
+              onExportHtml={exportHtml}
               onExportZip={exportZip}
               onImport={importBackup}
               onImportMarkdown={importMarkdown}
               onRestore={archiveEntry}
+              onRecoverDraft={(recovered) => setEditor({ type: recovered.value.form.type, recovered })}
               onStartFresh={startFresh}
             />
           ) : (
@@ -850,7 +910,9 @@ export default function App() {
           entry={editor.entry}
           entries={workspace.entries}
           draft={editor.draft}
+          recovered={editor.recovered}
           defaultType={editor.type}
+          draftScope={draftScope}
           onClose={() => setEditor(null)}
           onSave={saveEntry}
         />

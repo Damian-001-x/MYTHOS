@@ -29,13 +29,16 @@ import { EntryCard, EntryImage, MythosMark, Status, TypeIcon } from './Visuals';
 import { EmptyState } from './Dialogs';
 import { CloudSettings } from './CloudSettings';
 import { ShareSettings } from './ShareSettings';
+import { DraftRecoverySettings } from './DraftRecoverySettings';
 import type { CloudArchive } from '../hooks/useCloudArchive';
+import type { RecoverableDraft } from '../lib/drafts';
 import {
   displayType,
   entryTypes,
   formatRelative,
   searchEntries,
   type Collection,
+  type Entry,
   type EntryType,
   type Workspace,
   typeLabels,
@@ -74,6 +77,7 @@ interface SharedProps {
   onFavorite: (id: string) => void;
   onCreate: (type?: EntryType) => void;
   onNavigate: (page: Page) => void;
+  onExportCsv: (entries: Entry[]) => void;
 }
 
 export function Overview({ workspace, onOpen, onFavorite, onCreate, onNavigate }: SharedProps) {
@@ -279,7 +283,14 @@ export function Overview({ workspace, onOpen, onFavorite, onCreate, onNavigate }
   );
 }
 
-export function ArchivePage({ workspace, page, onOpen, onFavorite, onCreate }: SharedProps & { page: Page }) {
+export function ArchivePage({
+  workspace,
+  page,
+  onOpen,
+  onFavorite,
+  onCreate,
+  onExportCsv,
+}: SharedProps & { page: Page }) {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('All statuses');
   const [tag, setTag] = useState('');
@@ -423,7 +434,21 @@ export function ArchivePage({ workspace, page, onOpen, onFavorite, onCreate }: S
           {results.length} {results.length === 1 ? 'ENTRY' : 'ENTRIES'}{' '}
           {hasFilters ? 'FOUND' : 'IN YOUR ARCHIVE'}
         </span>
-        <span>{sort.toUpperCase()}</span>
+        <div className="archive-caption-actions">
+          <span>{sort.toUpperCase()}</span>
+          <button
+            className="text-button"
+            disabled={!results.length}
+            aria-describedby="csv-export-description"
+            title="Export all matching entries, including other pages; notes and images are omitted."
+            onClick={() => onExportCsv(results)}
+          >
+            <ArrowDownToLine size={14} /> Export filtered CSV
+          </button>
+          <span id="csv-export-description" className="sr-only">
+            Exports all matching entries, including other pages. Notes, images and history are omitted.
+          </span>
+        </div>
       </div>
       {results.length ? (
         layout === 'grid' ? (
@@ -1245,10 +1270,12 @@ export function SettingsPage({
   onEditUniverse,
   onExportJson,
   onExportMarkdown,
+  onExportHtml,
   onExportZip,
   onImport,
   onImportMarkdown,
   onRestore,
+  onRecoverDraft,
   onStartFresh,
 }: {
   workspace: Workspace;
@@ -1257,10 +1284,12 @@ export function SettingsPage({
   onEditUniverse: () => void;
   onExportJson: () => void;
   onExportMarkdown: () => void;
+  onExportHtml: () => void;
   onExportZip: () => void;
   onImport: (event: ChangeEvent<HTMLInputElement>) => void;
   onImportMarkdown: (event: ChangeEvent<HTMLInputElement>) => void;
   onRestore: (id: string) => void;
+  onRecoverDraft: (draft: RecoverableDraft) => void;
   onStartFresh: () => void;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
@@ -1281,6 +1310,7 @@ export function SettingsPage({
         <div className="settings-main">
           <CloudSettings cloud={cloud} storageBlocked={storageBlocked} />
           <ShareSettings workspace={workspace} cloud={cloud} storageBlocked={storageBlocked} />
+          <DraftRecoverySettings onRecover={onRecoverDraft} />
           <section className="settings-card">
             <div className="settings-title">
               <span className="settings-icon">
@@ -1312,9 +1342,9 @@ export function SettingsPage({
               </div>
             </div>
             <p className="settings-description">
-              Download a JSON backup to restore the entire archive, including connections, collections, and
-              revisions. Markdown and ZIP exports are readable copies of active entries; only JSON is a
-              complete backup.
+              Download a JSON backup to restore the saved archive, including connections, collections, and
+              revisions. Markdown, HTML, and ZIP are readable copies of active entries; only JSON is a
+              complete backup of saved work.
             </p>
             <div className="settings-actions">
               <button className="button button-subtle" onClick={onExportJson}>
@@ -1325,6 +1355,9 @@ export function SettingsPage({
               </button>
               <button className="button button-subtle" onClick={onExportZip}>
                 <ArrowDownToLine size={15} /> Export Markdown ZIP
+              </button>
+              <button className="button button-subtle" onClick={onExportHtml}>
+                <FileText size={15} /> Export readable HTML
               </button>
               <button className="button button-subtle" onClick={() => markdownRef.current?.click()}>
                 <Upload size={15} /> Import Markdown

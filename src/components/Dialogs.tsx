@@ -3,6 +3,7 @@ import {
   Suspense,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -29,6 +30,15 @@ import {
 } from 'lucide-react';
 import { Modal } from './Modal';
 import { EntryImage, Status, TypeIcon } from './Visuals';
+import { imageMimeFromHeader } from '../lib/images';
+import {
+  draftKey,
+  readDraft,
+  removeDraft,
+  writeDraft,
+  type DraftCleanup,
+  type RecoverableDraft,
+} from '../lib/drafts';
 import {
   canonStatuses,
   datePrecisions,
@@ -87,34 +97,142 @@ export function EntryEditor({
   entry,
   entries,
   draft,
+  recovered,
   defaultType,
+  draftScope,
   onClose,
   onSave,
 }: {
   entry?: Entry;
   entries: Entry[];
   draft?: Pick<EntrySnapshot, 'title' | 'body'>;
+  recovered?: RecoverableDraft;
   defaultType: EntryType;
+  draftScope: string;
   onClose: () => void;
-  onSave: (entry: EntrySnapshot) => string | null;
+  onSave: (entry: EntrySnapshot, cleanup?: DraftCleanup[]) => string | null;
 }) {
   const [form, setForm] = useState<EntrySnapshot>(
-    entry ? snapshotEntry(entry) : { ...emptySnapshot(defaultType), ...draft },
+    entry
+      ? snapshotEntry(entry)
+      : recovered
+        ? recovered.value.form
+        : { ...emptySnapshot(defaultType), ...draft },
   );
-  const [tags, setTags] = useState(form.tags.join(', '));
-  const [aliases, setAliases] = useState(form.aliases.join(', '));
+  const [tags, setTags] = useState(recovered?.value.tags ?? form.tags.join(', '));
+  const [aliases, setAliases] = useState(recovered?.value.aliases ?? form.aliases.join(', '));
   const [linkTarget, setLinkTarget] = useState('');
   const [error, setError] = useState('');
   const [imageLoading, setImageLoading] = useState(false);
-  const original = useRef(draft ? '' : JSON.stringify({ form, tags, aliases }));
-  const guardedClose = useGuardedClose(
-    imageLoading || JSON.stringify({ form, tags, aliases }) !== original.current,
-    onClose,
+  const entryId = entry?.id ?? null;
+  const customTypesId = useId();
+  const reusableCustomTypes = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const item of entries) {
+      const name = item.type === 'Custom' && !item.archivedAt ? item.customType.trim() : '';
+      if (name && !names.has(name.toLocaleLowerCase())) names.set(name.toLocaleLowerCase(), name);
+    }
+    return [...names.values()].sort((a, b) => a.localeCompare(b));
+  }, [entries]);
+  const reusableCustomFields = useMemo(() => {
+    if (form.type !== 'Custom' || !form.customType.trim()) return [];
+    const seen = new Set(form.fields.map((field) => field.label.trim().toLocaleLowerCase()));
+    const names: string[] = [];
+    for (const item of entries) {
+      if (
+        item.id === entryId ||
+        item.archivedAt ||
+        item.type !== 'Custom' ||
+        item.customType.trim().toLocaleLowerCase() !== form.customType.trim().toLocaleLowerCase()
+      )
+        continue;
+      for (const field of item.fields) {
+        const name = field.label.trim();
+        if (name && !seen.has(name.toLocaleLowerCase())) {
+          seen.add(name.toLocaleLowerCase());
+          names.push(name);
+        }
+      }
+    }
+    return names.slice(0, 30 - form.fields.length);
+  }, [entries, entryId, form.type, form.customType, form.fields]);
+  const key = draftKey(draftScope, entryId);
+  const [candidate, setCandidate] = useState(() => {
+    const found = readDraft(draftScope, entryId);
+    return found && recovered?.cleanup.key === found.key && recovered.cleanup.raw === found.raw
+      ? null
+      : found;
+  });
+  const [retireRecovered, setRetireRecovered] = useState(!!recovered);
+  const [candidateError, setCandidateError] = useState('');
+  const lastDraft = useRef<string | null>(
+    candidate?.raw ?? (recovered?.cleanup.key === key ? recovered.cleanup.raw : null),
   );
+  const [draftStatus, setDraftStatus] = useState<'idle' | 'waiting' | 'saved' | 'conflict' | 'unavailable'>(
+    'idle',
+  );
+  const original = useRef(draft || recovered ? '' : JSON.stringify({ form, tags, aliases }));
+  const dirty = imageLoading || JSON.stringify({ form, tags, aliases }) !== original.current;
+  const guardedClose = useGuardedClose(dirty, () => {
+    // Closing an unresolved recovery prompt leaves the existing draft untouched.
+    if (!candidate) removeDraft(key, lastDraft.current);
+    onClose();
+  });
   const fileRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const update = <K extends keyof EntrySnapshot>(key: K, value: EntrySnapshot[K]) =>
     setForm((current) => ({ ...current, [key]: value }));
+
+  function persistDraft(force = false, updateStatus = true): DraftCleanup | undefined {
+    if (candidate || imageLoading || (!dirty && !force)) return undefined;
+    const result = writeDraft(key, lastDraft.current, {
+      scope: draftScope,
+      entryId,
+      baseUpdatedAt: entry?.updatedAt ?? null,
+      form,
+      tags,
+      aliases,
+    });
+    if (result.status === 'saved') {
+      lastDraft.current = result.cleanup.raw;
+      if (updateStatus) setDraftStatus('saved');
+      return result.cleanup;
+    }
+    if (updateStatus) setDraftStatus(result.status);
+    return undefined;
+  }
+
+  const flushRef = useRef<() => void>(() => {});
+  flushRef.current = () => {
+    persistDraft(false, false);
+  };
+  useEffect(() => {
+    const flush = () => flushRef.current();
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+  useEffect(() => {
+    if (!dirty && !candidate && lastDraft.current !== null) {
+      if (removeDraft(key, lastDraft.current)) {
+        lastDraft.current = null;
+        setDraftStatus('idle');
+      } else {
+        setDraftStatus('conflict');
+      }
+      return;
+    }
+    if (!dirty || candidate || imageLoading) return;
+    setDraftStatus('waiting');
+    const timer = window.setTimeout(() => persistDraft(), 800);
+    return () => window.clearTimeout(timer);
+  }, [form, tags, aliases, candidate, imageLoading, dirty, key, draftScope]);
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!form.title.trim()) {
@@ -167,7 +285,14 @@ export function EntryEditor({
       setError('Please wait for the image to finish loading.');
       return;
     }
-    const saveError = onSave(parsed.data);
+    // Write the latest form before committing. The parent removes this exact
+    // draft only after the corresponding entry reaches durable browser storage.
+    const cleanup = persistDraft(true);
+    const cleanups = [
+      ...(retireRecovered && recovered ? [recovered.cleanup] : []),
+      ...(cleanup ? [cleanup] : []),
+    ];
+    const saveError = onSave(parsed.data, cleanups);
     if (saveError) setError(saveError);
   }
   function formatBody(prefix: string, suffix = '', placeholder = 'text') {
@@ -182,7 +307,7 @@ export function EntryEditor({
       area.setSelectionRange(start + prefix.length, start + prefix.length + selection.length);
     });
   }
-  function upload(file?: File) {
+  async function upload(file?: File) {
     if (!file) return;
     if (
       !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type) ||
@@ -191,22 +316,107 @@ export function EntryEditor({
       setError('Choose a PNG, JPEG, WebP, or GIF of 1 MB or less. Larger files can exceed browser storage.');
       return;
     }
-    const reader = new FileReader();
     setImageLoading(true);
-    reader.onload = () => {
-      update('image', String(reader.result));
-      setImageLoading(false);
-      setError('');
-    };
-    reader.onerror = () => {
+    try {
+      const header = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+      if (imageMimeFromHeader(header) !== file.type) {
+        setImageLoading(false);
+        setError('The file contents do not match its declared image type.');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        update('image', String(reader.result));
+        setImageLoading(false);
+        setError('');
+      };
+      reader.onerror = () => {
+        setImageLoading(false);
+        setError('Could not read that image. Please try again.');
+      };
+      reader.readAsDataURL(file);
+    } catch {
       setImageLoading(false);
       setError('Could not read that image. Please try again.');
-    };
-    reader.readAsDataURL(file);
+    }
   }
   return (
     <Modal title={entry ? 'Edit entry' : 'Create an entry'} eyebrow="THE CODEX" onClose={guardedClose} wide>
-      <form onSubmit={submit} className="editor-form">
+      {candidate && (
+        <div className="draft-recovery">
+          <p>
+            {candidate.value
+              ? `An unsaved draft from ${new Date(candidate.value.savedAt).toLocaleString()} is available on this device.`
+              : 'A saved draft could not be read. Download it before discarding it if you may need to recover its contents.'}
+          </p>
+          {candidate.value && candidate.value.baseUpdatedAt !== (entry?.updatedAt ?? null) && (
+            <p>
+              The saved entry has changed since this draft. Restoring only fills the editor; review it before
+              saving.
+            </p>
+          )}
+          <div className="settings-actions">
+            {candidate.value ? (
+              <button
+                type="button"
+                className="button button-subtle"
+                onClick={() => {
+                  const saved = candidate.value;
+                  if (!saved) return;
+                  setForm(saved.form);
+                  setTags(saved.tags);
+                  setAliases(saved.aliases);
+                  setRetireRecovered(false);
+                  setCandidate(null);
+                  setDraftStatus('saved');
+                }}
+              >
+                Restore saved draft
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="button button-subtle"
+                onClick={() => {
+                  const url = URL.createObjectURL(new Blob([candidate.raw], { type: 'text/plain' }));
+                  const link = document.createElement('a');
+                  link.href = url;
+                  link.download = 'mythos-draft-recovery.txt';
+                  link.click();
+                  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                }}
+              >
+                Download draft recovery
+              </button>
+            )}
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                if (!window.confirm('Permanently discard this saved browser draft?')) return;
+                if (!removeDraft(key, candidate.raw)) {
+                  setCandidateError(
+                    'This draft changed in another tab or browser storage is unavailable. Close the editor and reopen it to review the current draft.',
+                  );
+                  return;
+                }
+                lastDraft.current = null;
+                setCandidate(null);
+                setCandidateError('');
+                setDraftStatus('idle');
+              }}
+            >
+              Discard saved draft
+            </button>
+          </div>
+          {candidateError && (
+            <p className="form-error" role="alert">
+              {candidateError}
+            </p>
+          )}
+        </div>
+      )}
+      <form onSubmit={submit} className="editor-form" inert={!!candidate || undefined}>
         <p className="modal-intro">
           {entry
             ? 'Every detail has a place in your story.'
@@ -251,10 +461,16 @@ export function EntryEditor({
               </span>
               <input
                 maxLength={60}
+                list={customTypesId}
                 value={form.customType}
                 onChange={(e) => update('customType', e.target.value)}
                 placeholder="e.g. Deity, vehicle, or bloodline"
               />
+              <datalist id={customTypesId}>
+                {reusableCustomTypes.map((name) => (
+                  <option key={name} value={name} />
+                ))}
+              </datalist>
             </label>
           )}
           <label className="field field-wide">
@@ -498,6 +714,20 @@ export function EntryEditor({
                   Use suggested fields
                 </button>
               )}
+              {reusableCustomFields.length > 0 && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() =>
+                    update('fields', [
+                      ...form.fields,
+                      ...reusableCustomFields.map((label) => ({ label, value: '' })),
+                    ])
+                  }
+                >
+                  Use fields from other {form.customType.trim()} entries
+                </button>
+              )}
             </div>
           </details>
           <label className="field field-wide">
@@ -544,12 +774,30 @@ export function EntryEditor({
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   e.target.value = '';
-                  upload(file);
+                  void upload(file);
                 }}
               />
             </div>
           </div>
         </div>
+        {dirty && !candidate && draftStatus !== 'idle' && (
+          <p
+            className={
+              draftStatus === 'conflict' || draftStatus === 'unavailable'
+                ? 'form-error draft-status'
+                : 'draft-status'
+            }
+            role={draftStatus === 'conflict' || draftStatus === 'unavailable' ? 'alert' : 'status'}
+          >
+            {draftStatus === 'waiting'
+              ? 'Saving a local draft…'
+              : draftStatus === 'saved'
+                ? 'Draft saved on this device. Use Save to commit it to the archive.'
+                : draftStatus === 'conflict'
+                  ? 'Another tab changed this draft. Your current editor is not being autosaved; copy your text before leaving.'
+                  : 'Could not save the draft to this browser. Keep the editor open and copy your text before leaving.'}
+          </p>
+        )}
         {error && (
           <p role="alert" className="form-error">
             {error}

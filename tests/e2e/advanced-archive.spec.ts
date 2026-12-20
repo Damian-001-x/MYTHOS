@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
 import { strFromU8, unzipSync } from 'fflate';
 
 test.beforeEach(async ({ page }) => {
@@ -139,4 +140,148 @@ test('filters the archive by entry type and tag and clears combined filters', as
   await expect(page.getByText('No entries found')).toBeVisible();
   await page.getByRole('button', { name: 'Clear filters' }).click();
   await expect(page.locator('.entry-card-main')).toHaveCount(10);
+});
+
+test('reuses custom type names and field labels without copying private values', async ({ page }) => {
+  await page.getByRole('button', { name: 'New entry', exact: true }).first().click();
+  let editor = page.getByRole('dialog');
+  await editor.getByLabel(/Entry name/).fill('The Sky Ark');
+  await editor.getByLabel('Entry type').selectOption('Custom');
+  await editor.getByLabel(/Custom type name/).fill('Vehicle');
+  await editor.getByText('Structured details').click();
+  await editor.getByRole('button', { name: 'Add detail' }).click();
+  await editor.getByLabel('Detail 1 name').fill('Crew');
+  await editor.getByLabel('Detail 1 value').fill('Secret crew');
+  await editor.getByRole('button', { name: 'Create entry' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Close dialog' }).click();
+  await page.getByRole('button', { name: 'New entry', exact: true }).first().click();
+  editor = page.getByRole('dialog');
+  await editor.getByLabel(/Entry name/).fill('The Cloud Cutter');
+  await editor.getByLabel('Entry type').selectOption('Custom');
+  const customName = editor.getByLabel(/Custom type name/);
+  const listId = await customName.getAttribute('list');
+  expect(listId).toBeTruthy();
+  await expect(editor.locator('datalist').locator('option[value="Vehicle"]')).toHaveCount(1);
+  await customName.fill('Vehicle');
+  await editor.getByText('Structured details').click();
+  await editor.getByRole('button', { name: 'Use fields from other Vehicle entries' }).click();
+  await expect(editor.getByLabel('Detail 1 name')).toHaveValue('Crew');
+  await expect(editor.getByLabel('Detail 1 value')).toHaveValue('');
+  await editor.getByRole('button', { name: 'Create entry' }).click();
+  await expect(page.getByRole('dialog').getByRole('heading', { name: 'The Cloud Cutter' })).toBeVisible();
+});
+
+test('exports filtered CSV and a navigable, accessible HTML reading copy', async ({ page, browser }) => {
+  await page.getByRole('button', { name: 'All Entries', exact: true }).click();
+  await page.getByLabel('Filter by entry type').selectOption('Character');
+  await page.getByLabel('Search All entries').fill('Elowen');
+  const csvPromise = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export filtered CSV' }).click();
+  const csv = await csvPromise;
+  expect(csv.suggestedFilename()).toBe('mythos-codex-entries.csv');
+  const csvContents = await readFile((await csv.path())!, 'utf8');
+  expect(csvContents).toContain('Elowen Veyr');
+  expect(csvContents).not.toContain('The Astral Compass');
+  expect(csvContents).toContain('Structured details (JSON)');
+
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const htmlPromise = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export readable HTML' }).click();
+  const html = await htmlPromise;
+  expect(html.suggestedFilename()).toBe('mythos-codex-archive.html');
+  const htmlContents = await readFile((await html.path())!, 'utf8');
+  expect(htmlContents).toContain('<h1>The Aetherian Chronicles</h1>');
+  expect(htmlContents).toContain('Elowen Veyr');
+  expect(htmlContents).toContain("default-src 'none'");
+  expect(htmlContents).toContain('Notes (Markdown source)');
+
+  // Axe needs to inject its scanner, so use a separate context which bypasses
+  // the exported document's otherwise restrictive CSP for this audit only.
+  const auditContext = await browser.newContext({ bypassCSP: true });
+  try {
+    const reader = await auditContext.newPage();
+    await reader.setContent(htmlContents);
+    await expect(reader.getByRole('heading', { level: 1 })).toHaveText('The Aetherian Chronicles');
+    await reader
+      .getByRole('navigation', { name: 'Entry contents' })
+      .getByRole('link', { name: /Elowen/ })
+      .click();
+    await expect(reader.locator('#entry-1 h2')).toHaveText('Elowen Veyr');
+    const results = await new AxeBuilder({ page: reader })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(
+      results.violations.map(({ id, nodes }) => ({ id, targets: nodes.map((node) => node.target) })),
+    ).toEqual([]);
+  } finally {
+    await auditContext.close();
+  }
+});
+
+test('CSV exports all matching entries, not just the current page', async ({ page }) => {
+  const archiveKey = 'mythos-codex.workspace.v1';
+  await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), archiveKey)).not.toBeNull();
+  await page.evaluate((key) => {
+    const archive = JSON.parse(localStorage.getItem(key)!);
+    const template = archive.entries[0];
+    archive.entries.push(
+      ...Array.from({ length: 30 }, (_, index) => ({
+        ...template,
+        id: `csv-entry-${index}`,
+        title: `CSV view ${String(index + 1).padStart(2, '0')}`,
+        summary: '',
+        body: '',
+        tags: ['csv-fixture'],
+        aliases: [],
+        revisions: [],
+      })),
+    );
+    localStorage.setItem(key, JSON.stringify(archive));
+  }, archiveKey);
+  await page.reload();
+  await page.getByRole('button', { name: 'All Entries', exact: true }).click();
+  await page.getByLabel('Filter by tag').selectOption('csv-fixture');
+  await expect(page.locator('.entry-card-main')).toHaveCount(24);
+  const downloadPromise = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export filtered CSV' }).click();
+  const csv = await readFile((await (await downloadPromise).path())!, 'utf8');
+  expect(csv.match(/"CSV view /g)).toHaveLength(30);
+  expect(csv).toContain('"CSV view 01"');
+  expect(csv).toContain('"CSV view 30"');
+  expect(csv).not.toContain('Elowen Veyr');
+});
+
+test('the HTML reading copy escapes active content and enforces its CSP', async ({ page, context }) => {
+  await page.getByRole('button', { name: 'New entry', exact: true }).first().click();
+  const editor = page.getByRole('dialog');
+  await editor.getByLabel(/Entry name/).fill('<img src=x onerror=alert(1)>');
+  await editor
+    .getByLabel(/Story & notes/)
+    .fill('<script>window.attacked = true</script>\n<img src="https://tracker.invalid/x">');
+  await editor.getByRole('button', { name: 'Create entry' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Close dialog' }).click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const downloadPromise = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export readable HTML' }).click();
+  const html = await readFile((await (await downloadPromise).path())!, 'utf8');
+
+  const reader = await context.newPage();
+  const externalRequests: string[] = [];
+  reader.on('request', (request) => {
+    if (request.url().includes('tracker.invalid')) externalRequests.push(request.url());
+  });
+  await reader.setContent(html);
+  await expect(
+    reader.getByRole('heading', { name: '<img src=x onerror=alert(1)>', exact: true }),
+  ).toBeVisible();
+  await expect(reader.locator('script')).toHaveCount(0);
+  await expect(reader.locator('img[src^="https:"]')).toHaveCount(0);
+  await reader.evaluate(() => {
+    const script = document.createElement('script');
+    script.textContent = 'window.attacked = true';
+    document.body.append(script);
+  });
+  expect(await reader.evaluate(() => (window as unknown as { attacked?: boolean }).attacked)).toBeUndefined();
+  expect(externalRequests).toEqual([]);
+  await reader.close();
 });

@@ -319,6 +319,12 @@ test('validates local cover images and keeps them in backups', async ({ page }) 
   const file = editor.getByLabel('Upload cover image');
   await file.setInputFiles({ name: 'too-large.png', mimeType: 'image/png', buffer: Buffer.alloc(1_000_001) });
   await expect(editor.getByRole('alert')).toContainText('1 MB or less');
+  await file.setInputFiles({
+    name: 'not-a-png.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from('<svg></svg>'),
+  });
+  await expect(editor.getByRole('alert')).toContainText('contents do not match');
   const pixel = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Xf1QAAAAASUVORK5CYII=',
     'base64',
