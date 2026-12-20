@@ -1,0 +1,1125 @@
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import {
+  ArrowDownToLine,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
+  BookOpen,
+  CalendarDays,
+  ChevronRight,
+  CircleDot,
+  Compass,
+  FileText,
+  FolderOpen,
+  Grid2X2,
+  LibraryBig,
+  Link2,
+  List,
+  Map as MapIcon,
+  Plus,
+  Search,
+  Settings2,
+  Sparkles,
+  Star,
+  Upload,
+  UsersRound,
+  WandSparkles,
+} from 'lucide-react';
+import { EntryCard, EntryImage, MythosMark, Status, TypeIcon } from './Visuals';
+import { EmptyState } from './Dialogs';
+import {
+  formatRelative,
+  searchEntries,
+  type Collection,
+  type EntryType,
+  type Workspace,
+  typeLabels,
+  typeDescriptions,
+} from '../lib/archive';
+
+export type Page =
+  | 'overview'
+  | 'all'
+  | 'characters'
+  | 'worlds'
+  | 'factions'
+  | 'abilities'
+  | 'artifacts'
+  | 'lore'
+  | 'timeline'
+  | 'relationships'
+  | 'collections'
+  | 'settings';
+export const pageType: Partial<Record<Page, EntryType>> = {
+  characters: 'Character',
+  worlds: 'World',
+  factions: 'Faction',
+  abilities: 'Ability',
+  artifacts: 'Artifact',
+  lore: 'Lore',
+};
+
+interface SharedProps {
+  workspace: Workspace;
+  onOpen: (id: string) => void;
+  onFavorite: (id: string) => void;
+  onCreate: (type?: EntryType) => void;
+  onNavigate: (page: Page) => void;
+}
+
+export function Overview({ workspace, onOpen, onFavorite, onCreate, onNavigate }: SharedProps) {
+  const active = workspace.entries.filter((entry) => !entry.archivedAt);
+  const recent = [...active].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 3);
+  const activeIds = new Set(active.map((entry) => entry.id));
+  const linkCount = workspace.relationships.filter(
+    (link) => activeIds.has(link.sourceId) && activeIds.has(link.targetId),
+  ).length;
+  const stats = [
+    {
+      title: 'Total entries',
+      number: active.length,
+      detail: 'Stories in your archive',
+      icon: LibraryBig,
+      page: 'all' as Page,
+    },
+    {
+      title: 'Characters',
+      number: active.filter((entry) => entry.type === 'Character').length,
+      detail: 'Lives & legends',
+      icon: UsersRound,
+      page: 'characters' as Page,
+    },
+    {
+      title: 'Worlds & realms',
+      number: active.filter((entry) => entry.type === 'World').length,
+      detail: 'Places to discover',
+      icon: MapIcon,
+      page: 'worlds' as Page,
+    },
+    {
+      title: 'Connections',
+      number: linkCount,
+      detail: 'Threads between stories',
+      icon: Link2,
+      page: 'relationships' as Page,
+    },
+  ];
+  const today = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+  return (
+    <>
+      <div className="welcome-row">
+        <div>
+          <p className="eyebrow">
+            <span className="eyebrow-star">✦</span> YOUR CREATIVE UNIVERSE
+          </p>
+          <h1>
+            Welcome back, <em>Archivist.</em>
+          </h1>
+          <p className="page-subtitle">Every great story begins with a world worth remembering.</p>
+        </div>
+        <div className="date-display">
+          <CalendarDays size={15} /> {today}
+        </div>
+      </div>
+      <section className="hero-banner" aria-label={`Featured universe: ${workspace.universe.name}`}>
+        <div className="hero-image" />
+        <div className="hero-scrim" />
+        <div className="hero-content">
+          <p className="hero-kicker">
+            <span>✦</span> YOUR FEATURED UNIVERSE
+          </p>
+          <h2>{workspace.universe.name}</h2>
+          <p>{workspace.universe.description}</p>
+          <div className="hero-actions">
+            <button className="button button-gold" onClick={() => onNavigate('all')}>
+              Explore universe <ArrowRight size={16} />
+            </button>
+            <span className="hero-entry-count">
+              <span /> {active.length} {active.length === 1 ? 'entry' : 'entries'} in this world
+            </span>
+          </div>
+        </div>
+        <div className="hero-corner">
+          <span>{workspace.universe.isSample ? 'SAMPLE UNIVERSE' : 'YOUR UNIVERSE'}</span>
+          <MythosMark size={36} />
+        </div>
+        <div className="hero-bottom-line">
+          <span>THE GRAND ARCHIVE OF WORLDS</span>
+          <span>01 / 01</span>
+        </div>
+      </section>
+      <div className="stats-grid">
+        {stats.map(({ title, number, detail, icon: Icon, page }) => (
+          <button className="stat-card" key={title} onClick={() => onNavigate(page)}>
+            <span className="stat-icon">
+              <Icon size={19} strokeWidth={1.45} />
+            </span>
+            <span className="stat-copy">
+              <span className="stat-title">{title}</span>
+              <span className="stat-value">{String(number).padStart(2, '0')}</span>
+              <span className="stat-detail">{detail}</span>
+            </span>
+            <ArrowUpRight className="stat-arrow" size={15} />
+          </button>
+        ))}
+      </div>
+      <div className="dashboard-columns">
+        <section className="recent-section">
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow">PICK UP WHERE YOU LEFT OFF</p>
+              <h2>
+                Recently edited <span className="heading-spark">✦</span>
+              </h2>
+              <p>Your latest stories, ready when you are.</p>
+            </div>
+            <button className="text-link" onClick={() => onNavigate('all')}>
+              View all entries <ArrowRight size={15} />
+            </button>
+          </div>
+          {recent.length ? (
+            <div className="entry-grid recent-grid">
+              {recent.map((entry) => (
+                <EntryCard
+                  key={entry.id}
+                  entry={entry}
+                  onOpen={() => onOpen(entry.id)}
+                  onFavorite={() => onFavorite(entry.id)}
+                />
+              ))}
+            </div>
+          ) : (
+            <EmptyState
+              title="Your story starts here"
+              description="Create your first entry and begin filling the pages of your world."
+              action="Create an entry"
+              onAction={() => onCreate()}
+            />
+          )}
+          <div className="dashboard-footnote">
+            <span>✧</span> A LITTLE AT A TIME, A WORLD TAKES SHAPE <span className="footnote-line" />
+          </div>
+        </section>
+        <aside className="dashboard-aside">
+          <div className="aside-card connection-feature">
+            <div className="aside-heading">
+              <div>
+                <p className="eyebrow">THE BIGGER PICTURE</p>
+                <h3>Everything is connected.</h3>
+              </div>
+              <span className="aside-icon">
+                <Sparkles size={16} />
+              </span>
+            </div>
+            <p>Follow the threads that bring your world to life.</p>
+            <div className="mini-web" aria-hidden="true">
+              <svg viewBox="0 0 250 108">
+                <path
+                  d="M47 71 91 29 143 68 200 34M91 29 143 68 112 91M47 71 112 91 200 34"
+                  fill="none"
+                  stroke="#8e7856"
+                  strokeOpacity=".5"
+                  strokeWidth="1"
+                />
+                <circle cx="47" cy="71" r="16" fill="#282523" stroke="#967a50" />
+                <circle cx="91" cy="29" r="21" fill="#2a2725" stroke="#c5a46b" />
+                <circle cx="143" cy="68" r="24" fill="#302a25" stroke="#d0ad72" />
+                <circle cx="200" cy="34" r="17" fill="#282523" stroke="#967a50" />
+                <circle cx="112" cy="91" r="11" fill="#282523" stroke="#967a50" />
+                <path
+                  d="M138 68h10m-5-5v10M86 29h10m-5-5v10M43 71h8m-4-4v8M196 34h8m-4-4v8"
+                  stroke="#c5a46b"
+                  strokeWidth="1"
+                />
+              </svg>
+            </div>
+            <button className="aside-link" onClick={() => onNavigate('relationships')}>
+              Explore relationship web <ArrowRight size={15} />
+            </button>
+          </div>
+          <div className="aside-card activity-card">
+            <div className="aside-heading">
+              <div>
+                <p className="eyebrow">FROM YOUR ARCHIVE</p>
+                <h3>Recent activity</h3>
+              </div>
+              <CircleDot size={16} className="subtle-icon" />
+            </div>
+            {recent.length ? (
+              <div className="activity-list">
+                {recent.slice(0, 3).map((entry) => (
+                  <button key={entry.id} onClick={() => onOpen(entry.id)}>
+                    <span className="activity-thumb">
+                      <EntryImage entry={entry} />
+                    </span>
+                    <span className="activity-copy">
+                      <strong>{entry.title}</strong>
+                      <small>Updated · {formatRelative(entry.updatedAt)}</small>
+                    </span>
+                    <ChevronRight size={14} />
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="empty-inline">Your recent edits will appear here.</p>
+            )}
+          </div>
+        </aside>
+      </div>
+    </>
+  );
+}
+
+export function ArchivePage({ workspace, page, onOpen, onFavorite, onCreate }: SharedProps & { page: Page }) {
+  const [query, setQuery] = useState('');
+  const [status, setStatus] = useState('All statuses');
+  const [sort, setSort] = useState('Recently edited');
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [layout, setLayout] = useState<'grid' | 'list'>('grid');
+  const [pageNumber, setPageNumber] = useState(1);
+  const type = pageType[page];
+  const title = type ? typeLabels[type] : 'All entries';
+  const description = type ? typeDescriptions[type] : 'Every character, place, and story in your universe.';
+  const results = useMemo(() => {
+    let items = searchEntries(workspace.entries, workspace.relationships, query).filter(
+      (entry) =>
+        (!type || entry.type === type) &&
+        (status === 'All statuses' || entry.status === status) &&
+        (!favoritesOnly || entry.favorite),
+    );
+    items = [...items].sort((a, b) =>
+      sort === 'Name A–Z'
+        ? a.title.localeCompare(b.title)
+        : sort === 'Newest created'
+          ? b.createdAt.localeCompare(a.createdAt)
+          : b.updatedAt.localeCompare(a.updatedAt),
+    );
+    return items;
+  }, [workspace.entries, workspace.relationships, query, type, status, sort, favoritesOnly]);
+  useEffect(() => setPageNumber(1), [query, status, sort, type, favoritesOnly]);
+  const totalPages = Math.max(1, Math.ceil(results.length / 24));
+  const safePage = Math.min(pageNumber, totalPages);
+  const visibleResults = results.slice((safePage - 1) * 24, safePage * 24);
+  return (
+    <>
+      <div className="page-heading">
+        <div>
+          <p className="eyebrow">
+            <span className="eyebrow-star">✦</span> YOUR CODEX
+          </p>
+          <h1>
+            {title}
+            <span className="title-count">{results.length}</span>
+          </h1>
+          <p className="page-subtitle">{description}</p>
+        </div>
+        <button className="button button-gold" onClick={() => onCreate(type)}>
+          <Plus size={17} /> New entry
+        </button>
+      </div>
+      <div className="archive-toolbar">
+        <div className="list-search">
+          <Search size={17} />
+          <input
+            aria-label={`Search ${title}`}
+            placeholder="Search this archive..."
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          {query && (
+            <button onClick={() => setQuery('')} aria-label="Clear search">
+              ×
+            </button>
+          )}
+        </div>
+        <div className="toolbar-controls">
+          <select
+            aria-label="Filter by canon status"
+            value={status}
+            onChange={(event) => setStatus(event.target.value)}
+          >
+            <option>All statuses</option>
+            <option>Canon</option>
+            <option>Draft</option>
+            <option>Provisional</option>
+            <option>Disputed</option>
+            <option>Deprecated</option>
+            <option>Alternate</option>
+          </select>
+          <select aria-label="Sort entries" value={sort} onChange={(event) => setSort(event.target.value)}>
+            <option>Recently edited</option>
+            <option>Newest created</option>
+            <option>Name A–Z</option>
+          </select>
+          <button
+            className={`button button-subtle favorites-filter ${favoritesOnly ? 'active' : ''}`}
+            aria-pressed={favoritesOnly}
+            onClick={() => setFavoritesOnly((value) => !value)}
+          >
+            <Star size={14} fill={favoritesOnly ? 'currentColor' : 'none'} /> Favorites
+          </button>
+          <div className="view-toggle">
+            <button
+              className={layout === 'grid' ? 'active' : ''}
+              aria-label="Grid view"
+              aria-pressed={layout === 'grid'}
+              onClick={() => setLayout('grid')}
+            >
+              <Grid2X2 size={16} />
+            </button>
+            <button
+              className={layout === 'list' ? 'active' : ''}
+              aria-label="List view"
+              aria-pressed={layout === 'list'}
+              onClick={() => setLayout('list')}
+            >
+              <List size={17} />
+            </button>
+          </div>
+        </div>
+      </div>
+      <div className="archive-caption">
+        <span role="status">
+          {results.length} {results.length === 1 ? 'ENTRY' : 'ENTRIES'}{' '}
+          {query || status !== 'All statuses' || favoritesOnly ? 'FOUND' : 'IN YOUR ARCHIVE'}
+        </span>
+        <span>{sort.toUpperCase()}</span>
+      </div>
+      {results.length ? (
+        layout === 'grid' ? (
+          <div className="entry-grid archive-grid">
+            {visibleResults.map((entry) => (
+              <EntryCard
+                key={entry.id}
+                entry={entry}
+                onOpen={() => onOpen(entry.id)}
+                onFavorite={() => onFavorite(entry.id)}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="archive-list">
+            {visibleResults.map((entry) => (
+              <div className="archive-list-row" key={entry.id}>
+                <button onClick={() => onOpen(entry.id)} className="archive-list-main">
+                  <span className="list-thumb">
+                    <EntryImage entry={entry} />
+                  </span>
+                  <span className="list-name">
+                    <strong>{entry.title}</strong>
+                    <small>{entry.summary || 'A story waiting to be written.'}</small>
+                  </span>
+                  <span className="list-type">
+                    <TypeIcon type={entry.type} size={15} /> {entry.type}
+                  </span>
+                  <Status status={entry.status} />
+                  <span className="list-date">{formatRelative(entry.updatedAt)}</span>
+                  <ChevronRight size={16} />
+                </button>
+                <button
+                  className={`icon-button ${entry.favorite ? 'is-favorite' : ''}`}
+                  onClick={() => onFavorite(entry.id)}
+                  aria-label={
+                    entry.favorite
+                      ? `Remove ${entry.title} from favorites`
+                      : `Add ${entry.title} to favorites`
+                  }
+                  aria-pressed={entry.favorite}
+                >
+                  <Star size={16} fill={entry.favorite ? 'currentColor' : 'none'} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )
+      ) : (
+        <EmptyState
+          title={
+            query || status !== 'All statuses' || favoritesOnly
+              ? 'No entries found'
+              : `No ${title.toLowerCase()} yet`
+          }
+          description={
+            query || status !== 'All statuses' || favoritesOnly
+              ? 'Try a different search or clear your filters.'
+              : 'Start with a single idea. There is always more to discover.'
+          }
+          action={query || status !== 'All statuses' || favoritesOnly ? 'Clear filters' : 'Create an entry'}
+          onAction={() => {
+            if (query || status !== 'All statuses' || favoritesOnly) {
+              setQuery('');
+              setStatus('All statuses');
+              setFavoritesOnly(false);
+            } else onCreate(type);
+          }}
+        />
+      )}
+      {totalPages > 1 && (
+        <div className="pagination">
+          <span>
+            Page {safePage} of {totalPages} · {results.length} entries
+          </span>
+          <div>
+            <button
+              className="button button-subtle"
+              disabled={safePage === 1}
+              onClick={() => setPageNumber(safePage - 1)}
+            >
+              Previous
+            </button>
+            <button
+              className="button button-subtle"
+              disabled={safePage === totalPages}
+              onClick={() => setPageNumber(safePage + 1)}
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+export function CollectionsPage({
+  workspace,
+  onOpen,
+  onFavorite,
+  onCreateCollection,
+  onEditCollection,
+}: SharedProps & { onCreateCollection: () => void; onEditCollection: (collection: Collection) => void }) {
+  const [selected, setSelected] = useState<string | null>(null);
+  const collection = workspace.collections.find((item) => item.id === selected);
+  const members = collection
+    ? collection.entryIds.flatMap((id) => {
+        const item = workspace.entries.find((entry) => entry.id === id && !entry.archivedAt);
+        return item ? [item] : [];
+      })
+    : [];
+  if (collection)
+    return (
+      <>
+        <button className="back-link" onClick={() => setSelected(null)}>
+          <ArrowLeft size={15} /> All collections
+        </button>
+        <div className="page-heading">
+          <div>
+            <p className="eyebrow">YOUR CURATED COLLECTION</p>
+            <h1>
+              {collection.name}
+              <span className="title-count">{members.length}</span>
+            </h1>
+            <p className="page-subtitle">
+              {collection.description || 'A collection of stories from your world.'}
+            </p>
+          </div>
+          <button className="button button-subtle" onClick={() => onEditCollection(collection)}>
+            <Settings2 size={16} /> Edit collection
+          </button>
+        </div>
+        {members.length ? (
+          <div className="entry-grid archive-grid">
+            {members.map((entry) => (
+              <EntryCard
+                key={entry.id}
+                entry={entry}
+                onOpen={() => onOpen(entry.id)}
+                onFavorite={() => onFavorite(entry.id)}
+              />
+            ))}
+          </div>
+        ) : (
+          <EmptyState
+            title="An empty collection"
+            description="Choose a few entries to bring this collection to life."
+            action="Edit collection"
+            onAction={() => onEditCollection(collection)}
+          />
+        )}
+      </>
+    );
+  return (
+    <>
+      <div className="page-heading">
+        <div>
+          <p className="eyebrow">
+            <span className="eyebrow-star">✦</span> GATHER YOUR STORIES
+          </p>
+          <h1>
+            Collections<span className="title-count">{workspace.collections.length}</span>
+          </h1>
+          <p className="page-subtitle">A place for the stories that belong together.</p>
+        </div>
+        <button className="button button-gold" onClick={onCreateCollection}>
+          <Plus size={17} /> New collection
+        </button>
+      </div>
+      {workspace.collections.length ? (
+        <div className="collections-grid">
+          {workspace.collections.map((item, index) => {
+            const first = item.entryIds
+              .map((id) => workspace.entries.find((entry) => entry.id === id && !entry.archivedAt))
+              .find(Boolean);
+            const count = item.entryIds.filter((id) =>
+              workspace.entries.some((entry) => entry.id === id && !entry.archivedAt),
+            ).length;
+            return (
+              <article className="collection-card" key={item.id}>
+                <button className="collection-main" onClick={() => setSelected(item.id)}>
+                  <div className="collection-art">
+                    {first && <EntryImage entry={first} />}
+                    <span className="collection-overlay" />
+                    <span className="collection-index">COLLECTION 0{index + 1}</span>
+                    <FolderOpen size={24} className="collection-symbol" />
+                  </div>
+                  <div className="collection-copy">
+                    <span>
+                      {count} {count === 1 ? 'ENTRY' : 'ENTRIES'}
+                    </span>
+                    <h3>{item.name}</h3>
+                    <p>{item.description || 'A collection of stories from your world.'}</p>
+                    <span className="collection-open">
+                      Explore collection <ArrowRight size={14} />
+                    </span>
+                  </div>
+                </button>
+                <button
+                  className="collection-edit icon-button"
+                  onClick={() => onEditCollection(item)}
+                  aria-label={`Edit ${item.name}`}
+                  title="Edit collection"
+                >
+                  <Settings2 size={15} />
+                </button>
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        <EmptyState
+          title="Nothing collected yet"
+          description="Curate a group of entries around a place, idea, or story."
+          action="Create a collection"
+          onAction={onCreateCollection}
+        />
+      )}
+    </>
+  );
+}
+
+export function TimelinePage({ workspace, onOpen, onCreate }: SharedProps) {
+  const events = workspace.entries
+    .filter((entry) => entry.type === 'Event' && !entry.archivedAt)
+    .sort(
+      (a, b) =>
+        (a.eventOrder ?? Number.POSITIVE_INFINITY) - (b.eventOrder ?? Number.POSITIVE_INFINITY) ||
+        a.title.localeCompare(b.title),
+    );
+  return (
+    <>
+      <div className="page-heading">
+        <div>
+          <p className="eyebrow">
+            <span className="eyebrow-star">✦</span> THE SHAPE OF HISTORY
+          </p>
+          <h1>
+            Timeline<span className="title-count">{events.length}</span>
+          </h1>
+          <p className="page-subtitle">The moments that shaped your world, in their own time.</p>
+        </div>
+        <button className="button button-gold" onClick={() => onCreate('Event')}>
+          <Plus size={17} /> New event
+        </button>
+      </div>
+      {events.length ? (
+        <div className="timeline-wrap">
+          <div className="timeline-intro">
+            <span className="timeline-emblem">
+              <Compass size={20} />
+            </span>
+            <div>
+              <strong>A history in the making</strong>
+              <p>
+                Events are ordered by the timeline number you give them. Events without a number appear last.
+              </p>
+            </div>
+          </div>
+          <div className="timeline-list">
+            {events.map((event, index) => (
+              <button className="timeline-event" key={event.id} onClick={() => onOpen(event.id)}>
+                <span className="timeline-dot" />
+                <span className="timeline-date">
+                  {event.eventDate || 'DATE UNKNOWN'}
+                  <small>EVENT {String(index + 1).padStart(2, '0')}</small>
+                </span>
+                <span className="timeline-content">
+                  <span className="timeline-image">
+                    <EntryImage entry={event} />
+                  </span>
+                  <span>
+                    <span className="timeline-status">
+                      <Status status={event.status} />
+                    </span>
+                    <strong>{event.title}</strong>
+                    <small>{event.summary}</small>
+                  </span>
+                  <ArrowUpRight size={17} />
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <EmptyState
+          title="No moments in time yet"
+          description="Add an event to begin telling the history of your world."
+          action="Create an event"
+          onAction={() => onCreate('Event')}
+        />
+      )}
+    </>
+  );
+}
+
+export function RelationshipsPage({
+  workspace,
+  onOpen,
+  onConnect,
+}: SharedProps & { onConnect: (id: string) => void }) {
+  const active = workspace.entries.filter((entry) => !entry.archivedAt);
+  const [selectedId, setSelectedId] = useState(active[0]?.id ?? '');
+  const selected = active.find((entry) => entry.id === selectedId) ?? active[0];
+  const ids = new Set(active.map((entry) => entry.id));
+  const relationships = workspace.relationships.filter(
+    (link) => ids.has(link.sourceId) && ids.has(link.targetId),
+  );
+  const links = selected
+    ? relationships.filter((link) => link.sourceId === selected.id || link.targetId === selected.id)
+    : [];
+  const neighborIds = new Set(links.flatMap((link) => [link.sourceId, link.targetId]));
+  const shown = selected
+    ? [
+        selected,
+        ...active.filter((entry) => entry.id !== selected.id && neighborIds.has(entry.id)),
+        ...active.filter((entry) => entry.id !== selected.id && !neighborIds.has(entry.id)),
+      ].slice(0, 12)
+    : [];
+  const [linkPage, setLinkPage] = useState(1);
+  const linkPages = Math.max(1, Math.ceil(relationships.length / 30));
+  const safeLinkPage = Math.min(linkPage, linkPages);
+  const visibleLinks = relationships.slice((safeLinkPage - 1) * 30, safeLinkPage * 30);
+  const entryById = new Map(active.map((entry) => [entry.id, entry]));
+  const positions = new Map(
+    shown.map((entry, index) => {
+      if (index === 0) return [entry.id, { x: 450, y: 225 }] as const;
+      const angle = ((index - 1) / Math.max(shown.length - 1, 1)) * Math.PI * 2 - Math.PI / 2;
+      return [entry.id, { x: 450 + Math.cos(angle) * 285, y: 225 + Math.sin(angle) * 155 }] as const;
+    }),
+  );
+  return (
+    <>
+      <div className="page-heading">
+        <div>
+          <p className="eyebrow">
+            <span className="eyebrow-star">✦</span> FOLLOW THE THREADS
+          </p>
+          <h1>Relationship web</h1>
+          <p className="page-subtitle">Discover how the people, places, and stories of your world connect.</p>
+        </div>
+        {selected && (
+          <button className="button button-gold" onClick={() => onConnect(selected.id)}>
+            <Plus size={17} /> Add connection
+          </button>
+        )}
+      </div>
+      {selected ? (
+        <>
+          <div className="relationship-layout">
+            <div className="graph-card">
+              <div className="graph-top">
+                <span>
+                  <CircleDot size={15} /> {active.length} ENTRIES <i /> {relationships.length} CONNECTIONS
+                </span>
+                <span>SELECT A NODE TO EXPLORE</span>
+              </div>
+              <svg
+                className="relationship-graph"
+                viewBox="0 0 900 450"
+                role="group"
+                aria-label="Relationship diagram. Use the list below to explore connections."
+              >
+                <defs>
+                  <radialGradient id="graphGlow">
+                    <stop offset="0" stopColor="#b99862" stopOpacity=".09" />
+                    <stop offset="1" stopColor="#b99862" stopOpacity="0" />
+                  </radialGradient>
+                </defs>
+                <circle cx="450" cy="225" r="220" fill="url(#graphGlow)" />
+                <ellipse
+                  cx="450"
+                  cy="225"
+                  rx="285"
+                  ry="155"
+                  fill="none"
+                  stroke="#5f503d"
+                  strokeOpacity=".23"
+                  strokeDasharray="3 8"
+                />
+                {relationships.map((link) => {
+                  const from = positions.get(link.sourceId);
+                  const to = positions.get(link.targetId);
+                  if (!from || !to) return null;
+                  const focused = link.sourceId === selected.id || link.targetId === selected.id;
+                  return (
+                    <g key={link.id}>
+                      <line
+                        x1={from.x}
+                        y1={from.y}
+                        x2={to.x}
+                        y2={to.y}
+                        stroke={focused ? '#c3a16c' : '#5f5549'}
+                        strokeOpacity={focused ? '.8' : '.3'}
+                        strokeWidth={focused ? '1.4' : '1'}
+                      />
+                      {focused && (
+                        <text
+                          x={(from.x + to.x) / 2}
+                          y={(from.y + to.y) / 2 - 7}
+                          textAnchor="middle"
+                          className="graph-link-label"
+                        >
+                          {link.type}
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+                {shown.map((entry, index) => {
+                  const pos = positions.get(entry.id)!;
+                  return (
+                    <g
+                      key={entry.id}
+                      role="button"
+                      tabIndex={0}
+                      aria-pressed={entry.id === selected.id}
+                      aria-label={`Focus ${entry.title.length > 23 ? `${entry.title.slice(0, 21)}… (full name: ${entry.title})` : entry.title}`}
+                      onClick={() => setSelectedId(entry.id)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          setSelectedId(entry.id);
+                        }
+                      }}
+                      className="graph-node"
+                    >
+                      <circle
+                        cx={pos.x}
+                        cy={pos.y}
+                        r={index === 0 ? 31 : 23}
+                        fill={index === 0 ? '#393025' : '#242224'}
+                        stroke={index === 0 ? '#d1b17a' : '#8c7655'}
+                        strokeWidth={index === 0 ? 1.6 : 1}
+                      />
+                      <text
+                        x={pos.x}
+                        y={pos.y + 5}
+                        textAnchor="middle"
+                        className="graph-node-symbol"
+                        aria-hidden="true"
+                      >
+                        {entry.type === 'Character'
+                          ? '♙'
+                          : entry.type === 'World'
+                            ? '◇'
+                            : entry.type === 'Artifact'
+                              ? '✧'
+                              : entry.type === 'Event'
+                                ? '◷'
+                                : '✦'}
+                      </text>
+                      <text
+                        x={pos.x}
+                        y={pos.y + (index === 0 ? 49 : 41)}
+                        textAnchor="middle"
+                        className="graph-node-label"
+                        aria-hidden="true"
+                      >
+                        {entry.title.length > 23 ? `${entry.title.slice(0, 21)}…` : entry.title}
+                      </text>
+                    </g>
+                  );
+                })}
+              </svg>
+              {active.length > 12 && (
+                <p className="graph-note">
+                  Showing the selected entry and up to 11 others, prioritizing its connections. All
+                  connections are listed below.
+                </p>
+              )}
+            </div>
+            <aside className="graph-inspector">
+              <p className="eyebrow">SELECTED ENTRY</p>
+              <div className="graph-inspector-image">
+                <EntryImage entry={selected} />
+              </div>
+              <div className="graph-inspector-type">
+                <TypeIcon type={selected.type} size={14} /> {selected.type}
+              </div>
+              <h2>{selected.title}</h2>
+              <p>{selected.summary || 'A story waiting to be written.'}</p>
+              <button className="text-link" onClick={() => onOpen(selected.id)}>
+                View entry <ArrowRight size={15} />
+              </button>
+              <div className="inspector-divider" />
+              <h3>
+                DIRECT CONNECTIONS <span>{links.length}</span>
+              </h3>
+              {links.length ? (
+                <div className="inspector-links">
+                  {links.map((link) => {
+                    const other = active.find(
+                      (entry) => entry.id === (link.sourceId === selected.id ? link.targetId : link.sourceId),
+                    );
+                    return other ? (
+                      <button key={link.id} onClick={() => setSelectedId(other.id)}>
+                        <span className="connection-icon">
+                          <TypeIcon type={other.type} size={15} />
+                        </span>
+                        <span>
+                          <strong>{other.title}</strong>
+                          <small>
+                            {link.sourceId === selected.id ? link.type : `${link.type} · incoming`}
+                          </small>
+                        </span>
+                        <ChevronRight size={14} />
+                      </button>
+                    ) : null;
+                  })}
+                </div>
+              ) : (
+                <p className="empty-inline">No connections yet.</p>
+              )}
+            </aside>
+          </div>
+          <div className="graph-accessible">
+            <div className="section-heading">
+              <div>
+                <p className="eyebrow">EXPLORE BY LIST</p>
+                <h2>All connections</h2>
+                <p>Every thread, in a more readable view.</p>
+              </div>
+            </div>
+            {relationships.length ? (
+              <div className="all-links">
+                {visibleLinks.map((link) => {
+                  const from = entryById.get(link.sourceId);
+                  const to = entryById.get(link.targetId);
+                  if (!from || !to) return null;
+                  return (
+                    <div key={link.id}>
+                      <button onClick={() => onOpen(from.id)}>{from.title}</button>
+                      <span>
+                        {link.type} <ArrowRight size={14} />
+                      </span>
+                      <button onClick={() => onOpen(to.id)}>{to.title}</button>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="empty-inline">No connections yet. Choose an entry to make its first link.</p>
+            )}
+            {linkPages > 1 && (
+              <div className="pagination">
+                <span>
+                  Page {safeLinkPage} of {linkPages} · {relationships.length} connections
+                </span>
+                <div>
+                  <button
+                    className="button button-subtle"
+                    disabled={safeLinkPage === 1}
+                    onClick={() => setLinkPage(safeLinkPage - 1)}
+                  >
+                    Previous
+                  </button>
+                  <button
+                    className="button button-subtle"
+                    disabled={safeLinkPage === linkPages}
+                    onClick={() => setLinkPage(safeLinkPage + 1)}
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </>
+      ) : (
+        <EmptyState
+          title="Every connection starts with a story"
+          description="Create a couple of entries, then connect them to reveal the bigger picture."
+        />
+      )}
+    </>
+  );
+}
+
+export function SettingsPage({
+  workspace,
+  onEditUniverse,
+  onExportJson,
+  onExportMarkdown,
+  onImport,
+  onRestore,
+  onStartFresh,
+}: {
+  workspace: Workspace;
+  onEditUniverse: () => void;
+  onExportJson: () => void;
+  onExportMarkdown: () => void;
+  onImport: (event: ChangeEvent<HTMLInputElement>) => void;
+  onRestore: (id: string) => void;
+  onStartFresh: () => void;
+}) {
+  const fileRef = useRef<HTMLInputElement>(null);
+  const archived = workspace.entries.filter((entry) => entry.archivedAt);
+  return (
+    <>
+      <div className="page-heading">
+        <div>
+          <p className="eyebrow">
+            <span className="eyebrow-star">✦</span> MAKE IT YOURS
+          </p>
+          <h1>Archive settings</h1>
+          <p className="page-subtitle">Your world, your words, and how you keep them safe.</p>
+        </div>
+      </div>
+      <div className="settings-layout">
+        <div className="settings-main">
+          <section className="settings-card">
+            <div className="settings-title">
+              <span className="settings-icon">
+                <Compass size={19} />
+              </span>
+              <div>
+                <h2>Your universe</h2>
+                <p>The setting at the heart of your archive.</p>
+              </div>
+            </div>
+            <div className="settings-value">
+              <div>
+                <strong>{workspace.universe.name}</strong>
+                <span>{workspace.universe.description}</span>
+              </div>
+              <button className="button button-subtle" onClick={onEditUniverse}>
+                Edit details
+              </button>
+            </div>
+          </section>
+          <section className="settings-card">
+            <div className="settings-title">
+              <span className="settings-icon">
+                <ArrowDownToLine size={19} />
+              </span>
+              <div>
+                <h2>Export & restore</h2>
+                <p>Your stories should always be yours to keep.</p>
+              </div>
+            </div>
+            <p className="settings-description">
+              Download a JSON backup to restore the entire archive, including connections, collections, and
+              revisions. Markdown exports a readable copy of active entries.
+            </p>
+            <div className="settings-actions">
+              <button className="button button-subtle" onClick={onExportJson}>
+                <ArrowDownToLine size={15} /> Export JSON backup
+              </button>
+              <button className="button button-subtle" onClick={onExportMarkdown}>
+                <FileText size={15} /> Export Markdown
+              </button>
+              <button className="button button-subtle" onClick={() => fileRef.current?.click()}>
+                <Upload size={15} /> Restore backup
+              </button>
+              <input
+                className="sr-only"
+                type="file"
+                tabIndex={-1}
+                accept="application/json,.json"
+                aria-label="Choose a JSON backup"
+                ref={fileRef}
+                onChange={onImport}
+              />
+            </div>
+          </section>
+          <section className="settings-card">
+            <div className="settings-title">
+              <span className="settings-icon">
+                <FolderOpen size={19} />
+              </span>
+              <div>
+                <h2>Archived entries</h2>
+                <p>Entries are kept here until you're ready to bring them back.</p>
+              </div>
+            </div>
+            {archived.length ? (
+              <div className="archived-list">
+                {archived.map((entry) => (
+                  <div key={entry.id}>
+                    <span>
+                      <TypeIcon type={entry.type} size={16} />
+                      <strong>{entry.title}</strong>
+                      <small>{entry.type}</small>
+                    </span>
+                    <button className="text-button" onClick={() => onRestore(entry.id)}>
+                      Restore
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="empty-inline">No archived entries.</p>
+            )}
+          </section>
+          <section className="settings-card">
+            <div className="settings-title">
+              <span className="settings-icon">
+                <WandSparkles size={19} />
+              </span>
+              <div>
+                <h2>Begin a new universe</h2>
+                <p>A fresh page for a different story.</p>
+              </div>
+            </div>
+            <p className="settings-description">
+              This replaces the current browser archive. Export a JSON backup first if you want to keep it.
+            </p>
+            <button className="button button-subtle" onClick={onStartFresh}>
+              Start an empty universe
+            </button>
+          </section>
+        </div>
+        <aside>
+          <div className="storage-card">
+            <div className="storage-card-icon">
+              <BookOpen size={21} />
+            </div>
+            <p className="eyebrow">ABOUT THIS ARCHIVE</p>
+            <h3>Kept close to home.</h3>
+            <p>
+              Changes are saved in this browser on this device. Clearing browser data can remove your archive,
+              so keep a JSON backup.
+            </p>
+            <div className="storage-separator" />
+            <p>Sign-in, cloud sync, and collaboration are not connected in this first build.</p>
+            <div className="storage-footer">
+              <span /> LOCAL WORKSPACE
+            </div>
+          </div>
+          <div className="settings-quote">
+            “There is no greater agony than bearing an untold story inside you.”<span>— MAYA ANGELOU</span>
+          </div>
+        </aside>
+      </div>
+    </>
+  );
+}

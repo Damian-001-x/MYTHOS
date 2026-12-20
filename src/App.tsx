@@ -1,0 +1,830 @@
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import {
+  Archive,
+  ArrowDownToLine,
+  BookOpen,
+  Castle,
+  ChevronDown,
+  CircleHelp,
+  Clock3,
+  Crown,
+  Gem,
+  LayoutDashboard,
+  Link2,
+  Menu,
+  Plus,
+  Search,
+  Settings,
+  Sparkles,
+  UserRound,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
+import {
+  CollectionEditor,
+  ConnectDialog,
+  EntryDetail,
+  EntryEditor,
+  ImportDialog,
+  SearchDialog,
+  UniverseEditor,
+} from './components/Dialogs';
+import {
+  ArchivePage,
+  CollectionsPage,
+  Overview,
+  RelationshipsPage,
+  SettingsPage,
+  TimelinePage,
+  type Page,
+} from './components/Pages';
+import { MythosMark } from './components/Visuals';
+import {
+  addRelationship,
+  createBlankWorkspace,
+  createId,
+  createSampleWorkspace,
+  makeMarkdown,
+  restoreRevision,
+  updateEntry,
+  workspaceLimits,
+  workspaceSchema,
+  type Collection,
+  type Entry,
+  type EntrySnapshot,
+  type EntryType,
+  type Workspace,
+} from './lib/archive';
+
+const STORAGE_KEY = 'mythos-codex.workspace.v1';
+const validPages: Page[] = [
+  'overview',
+  'all',
+  'characters',
+  'worlds',
+  'factions',
+  'abilities',
+  'artifacts',
+  'lore',
+  'timeline',
+  'relationships',
+  'collections',
+  'settings',
+];
+const currentPage = (): Page => {
+  const page = window.location.hash.slice(1) as Page;
+  return validPages.includes(page) ? page : 'overview';
+};
+
+function loadWorkspace(): {
+  workspace: Workspace;
+  recovery: string | null;
+  error: string;
+  baseline: string | null;
+} {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { workspace: createSampleWorkspace(), recovery: null, error: '', baseline: null };
+    try {
+      const result = workspaceSchema.safeParse(JSON.parse(raw));
+      if (result.success) return { workspace: result.data, recovery: null, error: '', baseline: raw };
+    } catch {
+      /* Preserve the original bytes for recovery below. */
+    }
+    return {
+      workspace: createSampleWorkspace(),
+      recovery: raw,
+      error:
+        'The saved archive could not be read. It has not been overwritten; download the recovery file before restoring a backup.',
+      baseline: raw,
+    };
+  } catch {
+    return {
+      workspace: createSampleWorkspace(),
+      recovery: null,
+      error: 'Browser storage is unavailable. Changes may not be saved; export a backup before leaving.',
+      baseline: null,
+    };
+  }
+}
+
+function download(filename: string, content: string, type: string) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const navGroups: {
+  label: string;
+  items: { id: Page; label: string; icon: LucideIcon; count?: EntryType }[];
+}[] = [
+  {
+    label: 'WORKSPACE',
+    items: [
+      { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+      { id: 'all', label: 'All Entries', icon: Archive },
+      { id: 'collections', label: 'Collections', icon: BookOpen },
+    ],
+  },
+  {
+    label: 'THE CODEX',
+    items: [
+      { id: 'characters', label: 'Characters', icon: UserRound, count: 'Character' },
+      { id: 'worlds', label: 'Worlds & Realms', icon: Castle, count: 'World' },
+      { id: 'factions', label: 'Factions & Kingdoms', icon: Crown, count: 'Faction' },
+      { id: 'abilities', label: 'Abilities & Powers', icon: Sparkles, count: 'Ability' },
+      { id: 'artifacts', label: 'Artifacts', icon: Gem, count: 'Artifact' },
+      { id: 'lore', label: 'Lore & History', icon: BookOpen, count: 'Lore' },
+      { id: 'timeline', label: 'Timeline', icon: Clock3, count: 'Event' },
+    ],
+  },
+  {
+    label: 'DISCOVER',
+    items: [
+      { id: 'relationships', label: 'Relationship Web', icon: Link2 },
+      { id: 'settings', label: 'Settings', icon: Settings },
+    ],
+  },
+];
+
+const pageTitles: Record<Page, string> = {
+  overview: 'Overview',
+  all: 'All Entries',
+  characters: 'Characters',
+  worlds: 'Worlds & Realms',
+  factions: 'Factions & Kingdoms',
+  abilities: 'Abilities & Powers',
+  artifacts: 'Artifacts',
+  lore: 'Lore & History',
+  timeline: 'Timeline',
+  relationships: 'Relationship Web',
+  collections: 'Collections',
+  settings: 'Settings',
+};
+
+function Sidebar({
+  page,
+  workspace,
+  onNavigate,
+  onEditUniverse,
+  open,
+  onClose,
+}: {
+  page: Page;
+  workspace: Workspace;
+  onNavigate: (page: Page) => void;
+  onEditUniverse: () => void;
+  open: boolean;
+  onClose: () => void;
+}) {
+  return (
+    <>
+      <div className={`sidebar-backdrop ${open ? 'show' : ''}`} onClick={onClose} />
+      <aside id="archive-navigation" className={`sidebar ${open ? 'mobile-open' : ''}`}>
+        <div className="brand">
+          <MythosMark size={42} />
+          <div className="brand-text">
+            <strong>MYTHOS</strong>
+            <span>C O D E X</span>
+          </div>
+          <button className="icon-button mobile-close" onClick={onClose} aria-label="Close navigation">
+            <X size={19} />
+          </button>
+        </div>
+        <div className="sidebar-scroll">
+          <div className="sidebar-universe-label">
+            CURRENT UNIVERSE{' '}
+            <button onClick={onEditUniverse} aria-label="Edit universe">
+              <ChevronDown size={14} />
+            </button>
+          </div>
+          <button className="universe-switcher" onClick={onEditUniverse}>
+            <span className="universe-avatar">
+              <img src="/images/realm-hero.webp" alt="" />
+            </span>
+            <span>
+              <strong>{workspace.universe.name}</strong>
+              <small>{workspace.universe.isSample ? 'Sample universe' : 'Personal universe'}</small>
+            </span>
+            <ChevronDown size={14} />
+          </button>
+          <nav aria-label="Main navigation">
+            {navGroups.map((group) => (
+              <div className="nav-group" key={group.label}>
+                <p>{group.label}</p>
+                {group.items.map(({ id, label, icon: Icon, count }) => (
+                  <button
+                    key={id}
+                    className={`nav-item ${page === id ? 'active' : ''}`}
+                    aria-current={page === id ? 'page' : undefined}
+                    onClick={() => onNavigate(id)}
+                  >
+                    <Icon size={17} strokeWidth={1.5} />
+                    <span>{label}</span>
+                    {count && (
+                      <small>
+                        {
+                          workspace.entries.filter((entry) => entry.type === count && !entry.archivedAt)
+                            .length
+                        }
+                      </small>
+                    )}
+                  </button>
+                ))}
+              </div>
+            ))}
+          </nav>
+        </div>
+        <div className="sidebar-bottom">
+          <button className="sidebar-help" onClick={() => onNavigate('settings')}>
+            <span className="help-icon">
+              <CircleHelp size={17} />
+            </span>
+            <span>
+              <strong>Your archive, your way</strong>
+              <small>Settings & backups</small>
+            </span>
+            <ChevronDown size={14} />
+          </button>
+          <div className="sidebar-profile">
+            <span className="profile-avatar">A</span>
+            <span>
+              <strong>The Archivist</strong>
+              <small>Local workspace</small>
+            </span>
+            <span className="profile-status" title="Stored on this device" />
+          </div>
+        </div>
+      </aside>
+    </>
+  );
+}
+
+export default function App() {
+  const [initial] = useState(loadWorkspace);
+  const [workspace, setWorkspace] = useState(initial.workspace);
+  const [recovery, setRecovery] = useState<string | null>(initial.recovery);
+  const [storageError, setStorageError] = useState(initial.error);
+  const [storageConflict, setStorageConflict] = useState(false);
+  const lastStored = useRef<string | null>(initial.baseline);
+  const [page, setPage] = useState<Page>(currentPage);
+  const [mobileNav, setMobileNav] = useState(false);
+  const menuRef = useRef<HTMLButtonElement>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [editor, setEditor] = useState<{ entry?: Entry; type: EntryType } | null>(null);
+  const [connectId, setConnectId] = useState<string | null>(null);
+  const [collectionEditor, setCollectionEditor] = useState<{ collection?: Collection } | null>(null);
+  const [universeEditor, setUniverseEditor] = useState(false);
+  const [pendingImport, setPendingImport] = useState<Workspace | null>(null);
+  const [toast, setToast] = useState('');
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const notify = useCallback((message: string) => {
+    setToast(message);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(''), 3500);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    },
+    [],
+  );
+  useEffect(() => {
+    if (recovery !== null || storageConflict) return;
+    try {
+      const serialized = JSON.stringify(workspace);
+      const currentValue = localStorage.getItem(STORAGE_KEY);
+      // Do not overwrite a newer value from another tab with this tab's stale state.
+      if (currentValue !== lastStored.current && currentValue !== serialized) {
+        setStorageConflict(true);
+        setStorageError(
+          'The archive changed in another tab. Changes here are not being saved; export this version, then reload to see the newer archive.',
+        );
+        return;
+      }
+      localStorage.setItem(STORAGE_KEY, serialized);
+      lastStored.current = serialized;
+      setStorageError('');
+    } catch {
+      setStorageError(
+        'Could not save to browser storage. Your changes are only in memory; export a JSON backup before leaving.',
+      );
+    }
+  }, [workspace, recovery, storageConflict]);
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === STORAGE_KEY && event.newValue !== lastStored.current) {
+        setStorageConflict(true);
+        setStorageError(
+          'The archive changed in another tab. Changes here are not being saved; export this version, then reload to see the newer archive.',
+        );
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+  useEffect(() => {
+    if (!storageError) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [storageError]);
+  useEffect(() => {
+    const change = () => setPage(currentPage());
+    window.addEventListener('hashchange', change);
+    return () => window.removeEventListener('hashchange', change);
+  }, []);
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.key.toLowerCase() === 'k' &&
+        !document.querySelector('dialog[open]')
+      ) {
+        event.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, []);
+  useEffect(() => {
+    document.title = `${pageTitles[page]} · Mythos Codex`;
+  }, [page]);
+  useEffect(() => {
+    if (!mobileNav) return;
+    const nav = document.getElementById('archive-navigation');
+    const frame = requestAnimationFrame(() =>
+      nav?.querySelector<HTMLButtonElement>('.mobile-close')?.focus(),
+    );
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setMobileNav(false);
+        return;
+      }
+      if (event.key !== 'Tab' || !nav) return;
+      const buttons = Array.from(nav.querySelectorAll<HTMLButtonElement>('button:not([disabled])')).filter(
+        (button) => button.getClientRects().length > 0,
+      );
+      const first = buttons[0];
+      const last = buttons[buttons.length - 1];
+      if (!first || !last) return;
+      if (event.shiftKey && (document.activeElement === first || !nav.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+      } else if (
+        !event.shiftKey &&
+        (document.activeElement === last || !nav.contains(document.activeElement))
+      ) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('keydown', onKeyDown);
+      menuRef.current?.focus();
+    };
+  }, [mobileNav]);
+  useEffect(() => {
+    const desktop = window.matchMedia('(min-width: 761px)');
+    const onResize = (event: MediaQueryListEvent) => {
+      if (event.matches) setMobileNav(false);
+    };
+    desktop.addEventListener('change', onResize);
+    return () => desktop.removeEventListener('change', onResize);
+  }, []);
+
+  const navigate = (next: Page) => {
+    setPage(next);
+    window.location.hash = next;
+    setMobileNav(false);
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  };
+  const openEntry = (id: string) => {
+    setSearchOpen(false);
+    setSelectedId(id);
+  };
+  const createEntry = (type: EntryType = 'Character') => setEditor({ type });
+  const toggleFavorite = (id: string) =>
+    setWorkspace((current) => ({
+      ...current,
+      entries: current.entries.map((entry) =>
+        entry.id === id ? { ...entry, favorite: !entry.favorite } : entry,
+      ),
+    }));
+  const selected = workspace.entries.find((entry) => entry.id === selectedId);
+  const connectSource = workspace.entries.find((entry) => entry.id === connectId);
+
+  function saveEntry(snapshot: EntrySnapshot) {
+    const now = new Date().toISOString();
+    if (editor?.entry) {
+      setWorkspace((current) => ({
+        ...current,
+        entries: current.entries.map((entry) =>
+          entry.id === editor.entry?.id ? updateEntry(entry, snapshot, now) : entry,
+        ),
+      }));
+      setSelectedId(editor.entry.id);
+      notify('Entry updated.');
+    } else {
+      if (workspace.entries.length >= workspaceLimits.entries) {
+        return `This archive has reached its ${workspaceLimits.entries.toLocaleString()}-entry limit, including archived entries.`;
+      }
+      const entry: Entry = {
+        ...snapshot,
+        id: createId(),
+        favorite: false,
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+        revisions: [],
+      };
+      setWorkspace((current) => ({ ...current, entries: [entry, ...current.entries] }));
+      setSelectedId(entry.id);
+      notify('A new story has been added.');
+    }
+    setEditor(null);
+    return null;
+  }
+
+  function archiveEntry(id: string) {
+    const entry = workspace.entries.find((item) => item.id === id);
+    if (!entry) return;
+    if (
+      !entry.archivedAt &&
+      !window.confirm(
+        `Archive “${entry.title}”? You can restore it later in Settings. Its connections will be kept.`,
+      )
+    )
+      return;
+    setWorkspace((current) => ({
+      ...current,
+      entries: current.entries.map((item) =>
+        item.id === id ? { ...item, archivedAt: item.archivedAt ? null : new Date().toISOString() } : item,
+      ),
+    }));
+    notify(entry.archivedAt ? 'Entry restored.' : 'Entry archived. Restore it from Settings.');
+    setSelectedId(null);
+  }
+
+  function saveConnection(targetId: string, type: string): string | null {
+    if (!connectId) return 'Choose a source entry first.';
+    if (workspace.relationships.length >= workspaceLimits.relationships) {
+      return `This archive has reached its ${workspaceLimits.relationships.toLocaleString()}-connection limit.`;
+    }
+    const next = addRelationship(workspace, connectId, targetId, type);
+    if (next === workspace) return 'Choose another entry and a new connection type.';
+    setWorkspace(next);
+    setSelectedId(connectId);
+    setConnectId(null);
+    notify('Connection added.');
+    return null;
+  }
+
+  function saveCollection(name: string, description: string, ids: string[]) {
+    if (collectionEditor?.collection) {
+      const id = collectionEditor.collection.id;
+      // Preserve archived members that cannot be seen in the picker.
+      const archivedIds = collectionEditor.collection.entryIds.filter((entryId) =>
+        workspace.entries.some((entry) => entry.id === entryId && !!entry.archivedAt),
+      );
+      setWorkspace((current) => ({
+        ...current,
+        collections: current.collections.map((collection) =>
+          collection.id === id
+            ? { ...collection, name, description, entryIds: [...new Set([...ids, ...archivedIds])] }
+            : collection,
+        ),
+      }));
+      notify('Collection updated.');
+    } else {
+      if (workspace.collections.length >= workspaceLimits.collections) {
+        return `This archive has reached its ${workspaceLimits.collections.toLocaleString()}-collection limit.`;
+      }
+      setWorkspace((current) => ({
+        ...current,
+        collections: [...current.collections, { id: createId(), name, description, entryIds: ids }],
+      }));
+      notify('Collection created.');
+    }
+    setCollectionEditor(null);
+    return null;
+  }
+
+  function exportJson() {
+    download('mythos-codex-backup.json', JSON.stringify(workspace, null, 2), 'application/json');
+    notify('JSON backup downloaded.');
+  }
+  function exportMarkdown() {
+    download('mythos-codex-archive.md', makeMarkdown(workspace), 'text/markdown;charset=utf-8');
+    notify('Markdown archive downloaded.');
+  }
+  async function importBackup(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (
+      file.size > 10_000_000 &&
+      !window.confirm(
+        'This backup is over 10 MB. It may be slow to open or exceed browser storage. Continue?',
+      )
+    )
+      return;
+    try {
+      const result = workspaceSchema.safeParse(JSON.parse(await file.text()));
+      if (!result.success) {
+        notify('This is not a valid Mythos Codex backup.');
+        return;
+      }
+      setPendingImport(result.data);
+    } catch {
+      notify('Could not read that JSON backup.');
+    }
+  }
+  function authorizeReplacement() {
+    try {
+      lastStored.current = localStorage.getItem(STORAGE_KEY);
+    } catch {
+      /* The save effect will surface the error. */
+    }
+    setStorageConflict(false);
+    setRecovery(null);
+  }
+  function startFresh() {
+    const name = window.prompt('What is your new universe called?', 'My Universe');
+    if (name === null) return;
+    if (!name.trim() || name.trim().length > 120) {
+      notify('Choose a universe name between 1 and 120 characters.');
+      return;
+    }
+    if (
+      !window.confirm(
+        'Start a new universe? This replaces the current archive in this browser. Export a backup first if you want to keep it.',
+      )
+    )
+      return;
+    authorizeReplacement();
+    setWorkspace(createBlankWorkspace(name));
+    navigate('overview');
+    notify('Your new universe is ready.');
+  }
+
+  const shared = {
+    workspace,
+    onOpen: openEntry,
+    onFavorite: toggleFavorite,
+    onCreate: createEntry,
+    onNavigate: navigate,
+  };
+  return (
+    <div className="app-shell">
+      <a
+        className="skip-link"
+        href="#main-content"
+        inert={mobileNav || undefined}
+        onClick={(event) => {
+          event.preventDefault();
+          document.getElementById('main-content')?.focus();
+        }}
+      >
+        Skip to content
+      </a>
+      <Sidebar
+        page={page}
+        workspace={workspace}
+        onNavigate={navigate}
+        onEditUniverse={() => {
+          setMobileNav(false);
+          setUniverseEditor(true);
+        }}
+        open={mobileNav}
+        onClose={() => setMobileNav(false)}
+      />
+      <div className="app-main" inert={mobileNav || undefined}>
+        <header className="topbar">
+          <div className="topbar-left">
+            <button
+              ref={menuRef}
+              className="icon-button mobile-menu"
+              onClick={() => setMobileNav(true)}
+              aria-label="Open navigation"
+              aria-controls="archive-navigation"
+              aria-expanded={mobileNav}
+            >
+              <Menu size={21} />
+            </button>
+            <span className="breadcrumb-root">MY WORKSPACE</span>
+            <ChevronDown className="breadcrumb-chevron" size={13} />
+            <span className="breadcrumb-current">{pageTitles[page]}</span>
+          </div>
+          <div className="topbar-right">
+            <button className="top-search" onClick={() => setSearchOpen(true)}>
+              <Search size={16} />
+              <span>Search your archive...</span>
+              <kbd>⌘ K</kbd>
+            </button>
+            <button
+              className="icon-button mobile-search"
+              onClick={() => setSearchOpen(true)}
+              aria-label="Search archive"
+            >
+              <Search size={19} />
+            </button>
+            <span className="topbar-divider" />
+            <button
+              className="top-export icon-button"
+              onClick={exportJson}
+              title="Export JSON backup"
+              aria-label="Export JSON backup"
+            >
+              <ArrowDownToLine size={18} />
+            </button>
+            <button
+              className="button button-gold top-create"
+              onClick={() => createEntry()}
+              aria-label="New entry"
+            >
+              <Plus size={17} /> <span>New entry</span>
+            </button>
+            <button
+              className="top-avatar"
+              onClick={() => navigate('settings')}
+              aria-label="Open archive settings"
+            >
+              A
+            </button>
+          </div>
+        </header>
+        {storageError && (
+          <div className="storage-warning" role="alert">
+            <span>{storageError}</span>
+            {recovery !== null && (
+              <button onClick={() => download('mythos-recovery.txt', recovery, 'text/plain')}>
+                Download recovery
+              </button>
+            )}
+          </div>
+        )}
+        <main className="page-content" id="main-content" tabIndex={-1}>
+          {page === 'overview' ? (
+            <Overview {...shared} />
+          ) : page === 'collections' ? (
+            <CollectionsPage
+              {...shared}
+              onCreateCollection={() => setCollectionEditor({})}
+              onEditCollection={(collection) => setCollectionEditor({ collection })}
+            />
+          ) : page === 'timeline' ? (
+            <TimelinePage {...shared} />
+          ) : page === 'relationships' ? (
+            <RelationshipsPage {...shared} onConnect={(id) => setConnectId(id)} />
+          ) : page === 'settings' ? (
+            <SettingsPage
+              workspace={workspace}
+              onEditUniverse={() => setUniverseEditor(true)}
+              onExportJson={exportJson}
+              onExportMarkdown={exportMarkdown}
+              onImport={importBackup}
+              onRestore={archiveEntry}
+              onStartFresh={startFresh}
+            />
+          ) : (
+            <ArchivePage key={page} {...shared} page={page} />
+          )}
+        </main>
+        <footer className="app-footer">
+          <span>✧ &nbsp; MYTHOS CODEX</span>
+          <span>YOUR WORLD IS WORTH REMEMBERING</span>
+          <span>MADE FOR WORLDBUILDERS</span>
+        </footer>
+      </div>
+      {searchOpen && (
+        <SearchDialog workspace={workspace} onClose={() => setSearchOpen(false)} onOpenEntry={openEntry} />
+      )}
+      {selected && !editor && !connectId && (
+        <EntryDetail
+          key={selected.id}
+          entry={selected}
+          entries={workspace.entries}
+          relationships={workspace.relationships}
+          onClose={() => setSelectedId(null)}
+          onEdit={() => {
+            setEditor({ entry: selected, type: selected.type });
+            setSelectedId(null);
+          }}
+          onFavorite={() => toggleFavorite(selected.id)}
+          onArchive={() => archiveEntry(selected.id)}
+          onOpenEntry={openEntry}
+          onConnect={() => {
+            setConnectId(selected.id);
+            setSelectedId(null);
+          }}
+          onRemoveRelationship={(id) => {
+            if (window.confirm('Remove this connection? Both entries will be kept.')) {
+              setWorkspace((current) => ({
+                ...current,
+                relationships: current.relationships.filter((link) => link.id !== id),
+              }));
+              notify('Connection removed.');
+            }
+          }}
+          onRestoreRevision={(revisionId) => {
+            if (window.confirm('Restore this revision? Your current version will be saved to history.')) {
+              setWorkspace((current) => ({
+                ...current,
+                entries: current.entries.map((entry) =>
+                  entry.id === selected.id ? restoreRevision(entry, revisionId) : entry,
+                ),
+              }));
+              notify('Revision restored.');
+            }
+          }}
+        />
+      )}
+      {editor && (
+        <EntryEditor
+          entry={editor.entry}
+          defaultType={editor.type}
+          onClose={() => setEditor(null)}
+          onSave={saveEntry}
+        />
+      )}
+      {connectSource && (
+        <ConnectDialog
+          source={connectSource}
+          entries={workspace.entries}
+          onClose={() => {
+            setConnectId(null);
+            setSelectedId(connectSource.id);
+          }}
+          onSave={saveConnection}
+        />
+      )}
+      {collectionEditor && (
+        <CollectionEditor
+          entries={workspace.entries}
+          collection={collectionEditor.collection}
+          onClose={() => setCollectionEditor(null)}
+          onSave={saveCollection}
+          onDelete={() => {
+            const collection = collectionEditor.collection;
+            if (collection && window.confirm(`Delete “${collection.name}”? Its entries will be kept.`)) {
+              setWorkspace((current) => ({
+                ...current,
+                collections: current.collections.filter((item) => item.id !== collection.id),
+              }));
+              setCollectionEditor(null);
+              notify('Collection deleted.');
+            }
+          }}
+        />
+      )}
+      {universeEditor && (
+        <UniverseEditor
+          workspace={workspace}
+          onClose={() => setUniverseEditor(false)}
+          onSave={(name, description) => {
+            setWorkspace((current) => ({
+              ...current,
+              universe: { ...current.universe, name, description, isSample: false },
+            }));
+            setUniverseEditor(false);
+            notify('Universe updated.');
+          }}
+        />
+      )}
+      {pendingImport && (
+        <ImportDialog
+          workspace={pendingImport}
+          onClose={() => setPendingImport(null)}
+          onConfirm={() => {
+            authorizeReplacement();
+            setWorkspace(pendingImport);
+            setPendingImport(null);
+            navigate('overview');
+            notify('Backup loaded.');
+          }}
+        />
+      )}
+      {toast && (
+        <div className="toast" role="status">
+          <span>✦</span> {toast}
+        </div>
+      )}
+    </div>
+  );
+}

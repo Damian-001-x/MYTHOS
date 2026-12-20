@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+import {
+  addRelationship,
+  createSampleWorkspace,
+  makeMarkdown,
+  restoreRevision,
+  searchEntries,
+  snapshotEntry,
+  updateEntry,
+  workspaceLimits,
+  workspaceSchema,
+} from './archive';
+
+describe('archive model', () => {
+  it('ships a valid, connected sample archive', () => {
+    const workspace = createSampleWorkspace();
+    expect(workspaceSchema.safeParse(workspace).success).toBe(true);
+    expect(workspace.relationships.length).toBeGreaterThan(0);
+  });
+  it('finds entries by related name and tags, without archived entries', () => {
+    const workspace = createSampleWorkspace();
+    expect(
+      searchEntries(workspace.entries, workspace.relationships, 'Astral Compass').map((entry) => entry.title),
+    ).toContain('Elowen Veyr');
+    workspace.entries[0].archivedAt = new Date().toISOString();
+    expect(searchEntries(workspace.entries, workspace.relationships, 'Elowen')).not.toContain(
+      workspace.entries[0],
+    );
+  });
+  it('snapshots changes and restores without erasing history', () => {
+    const original = createSampleWorkspace().entries[0];
+    const changed = updateEntry(original, { ...snapshotEntry(original), title: 'New title' });
+    expect(changed.revisions[0].snapshot.title).toBe(original.title);
+    const restored = restoreRevision(changed, changed.revisions[0].id);
+    expect(restored.title).toBe(original.title);
+    expect(restored.revisions[0].snapshot.title).toBe('New title');
+  });
+  it('prevents duplicate and self relationships', () => {
+    const workspace = createSampleWorkspace();
+    expect(addRelationship(workspace, 'el-01', 'art-01', 'Guardian of')).toBe(workspace);
+    expect(addRelationship(workspace, 'el-01', 'el-01', 'knows')).toBe(workspace);
+    expect(addRelationship(workspace, 'el-01', 'world-01', 'lives in').relationships).toHaveLength(
+      workspace.relationships.length + 1,
+    );
+  });
+  it('retains the most recent revisions without exceeding the backup limit', () => {
+    let entry = createSampleWorkspace().entries[0];
+    for (let index = 0; index < 45; index++)
+      entry = updateEntry(entry, { ...snapshotEntry(entry), title: `Version ${index}` });
+    expect(entry.revisions).toHaveLength(workspaceLimits.revisions);
+    expect(entry.revisions[0].snapshot.title).toBe('Version 43');
+    expect(entry.revisions.at(-1)?.snapshot.title).toBe('Version 4');
+  });
+  it('does not add connections beyond the backup format limit', () => {
+    const workspace = createSampleWorkspace();
+    workspace.relationships = Array.from({ length: workspaceLimits.relationships }, (_, index) => ({
+      id: `limit-${index}`,
+      sourceId: 'el-01',
+      targetId: 'world-01',
+      type: `connection ${index}`,
+    }));
+    expect(workspaceSchema.safeParse(workspace).success).toBe(true);
+    expect(addRelationship(workspace, 'el-01', 'world-01', 'another connection')).toBe(workspace);
+  });
+  it('rejects broken backups and exports useful markdown', () => {
+    const workspace = createSampleWorkspace();
+    workspace.relationships[0].targetId = 'missing';
+    expect(workspaceSchema.safeParse(workspace).success).toBe(false);
+    const unsafeImage = createSampleWorkspace();
+    unsafeImage.entries[0].image = 'javascript:alert(1)';
+    expect(workspaceSchema.safeParse(unsafeImage).success).toBe(false);
+    expect(makeMarkdown(createSampleWorkspace())).toContain('### Elowen Veyr');
+  });
+});
