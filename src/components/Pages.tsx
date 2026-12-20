@@ -30,6 +30,7 @@ import { EmptyState } from './Dialogs';
 import { CloudSettings } from './CloudSettings';
 import { ShareSettings } from './ShareSettings';
 import { DraftRecoverySettings } from './DraftRecoverySettings';
+import { LocationHierarchy } from './LocationHierarchy';
 import type { CloudArchive } from '../hooks/useCloudArchive';
 import type { RecoverableDraft } from '../lib/drafts';
 import {
@@ -290,7 +291,13 @@ export function ArchivePage({
   onFavorite,
   onCreate,
   onExportCsv,
-}: SharedProps & { page: Page }) {
+  onAddLocationParent,
+  onRemoveLocationParent,
+}: SharedProps & {
+  page: Page;
+  onAddLocationParent: (childId: string, parentId: string) => string | null;
+  onRemoveLocationParent: (id: string) => void;
+}) {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('All statuses');
   const [tag, setTag] = useState('');
@@ -350,6 +357,14 @@ export function ArchivePage({
           <Plus size={17} /> New entry
         </button>
       </div>
+      {page === 'worlds' && (
+        <LocationHierarchy
+          workspace={workspace}
+          onOpen={onOpen}
+          onAddParent={onAddLocationParent}
+          onRemoveParent={onRemoveLocationParent}
+        />
+      )}
       <div className="archive-toolbar">
         <div className="list-search">
           <Search size={17} />

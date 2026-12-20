@@ -18,6 +18,12 @@ let db: PGlite;
 let cloudId: string;
 let revision: number;
 const archive = createSampleWorkspace();
+archive.relationships.push({
+  id: 'location-parent',
+  sourceId: 'world-02',
+  targetId: 'world-01',
+  type: 'part of',
+});
 archive.entries[0] = updateEntry(archive.entries[0], {
   ...snapshotEntry(archive.entries[0]),
   title: 'The first keeper',

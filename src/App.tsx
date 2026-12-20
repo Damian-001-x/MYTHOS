@@ -45,6 +45,7 @@ import { cloudStatus } from './components/CloudSettings';
 import { useCloudArchive, type CloudArchive } from './hooks/useCloudArchive';
 import { removeDraft, type DraftCleanup, type RecoverableDraft } from './lib/drafts';
 import { makeEntriesCsv, makeStaticHtml } from './lib/exports';
+import { isLocationParentType, LOCATION_PARENT_TYPE, validateLocationParent } from './lib/locations';
 import {
   addRelationship,
   createBlankWorkspace,
@@ -572,6 +573,12 @@ export default function App() {
 
   function saveConnection(targetId: string, type: string): string | null {
     if (!connectId) return 'Choose a source entry first.';
+    const source = workspace.entries.find((entry) => entry.id === connectId);
+    const target = workspace.entries.find((entry) => entry.id === targetId);
+    if (source?.type === 'World' && target?.type === 'World' && isLocationParentType(type)) {
+      const error = validateLocationParent(workspace, connectId, targetId);
+      if (error) return error;
+    }
     if (workspace.relationships.length >= workspaceLimits.relationships) {
       return `This archive has reached its ${workspaceLimits.relationships.toLocaleString()}-connection limit.`;
     }
@@ -582,6 +589,28 @@ export default function App() {
     setConnectId(null);
     notify('Connection added.');
     return null;
+  }
+
+  function addLocationParent(childId: string, parentId: string): string | null {
+    const error = validateLocationParent(workspace, childId, parentId);
+    if (error) return error;
+    if (workspace.relationships.length >= workspaceLimits.relationships) {
+      return `This archive has reached its ${workspaceLimits.relationships.toLocaleString()}-connection limit.`;
+    }
+    const next = addRelationship(workspace, childId, parentId, LOCATION_PARENT_TYPE);
+    if (next === workspace) return 'Could not add that parent connection.';
+    setWorkspace(next);
+    notify('Location parent added.');
+    return null;
+  }
+
+  function removeConnection(id: string) {
+    if (!window.confirm('Remove this connection? Both entries will be kept.')) return;
+    setWorkspace((current) => ({
+      ...current,
+      relationships: current.relationships.filter((link) => link.id !== id),
+    }));
+    notify('Connection removed.');
   }
 
   function saveCollection(name: string, description: string, ids: string[]) {
@@ -853,7 +882,13 @@ export default function App() {
               onStartFresh={startFresh}
             />
           ) : (
-            <ArchivePage key={page} {...shared} page={page} />
+            <ArchivePage
+              key={page}
+              {...shared}
+              page={page}
+              onAddLocationParent={addLocationParent}
+              onRemoveLocationParent={removeConnection}
+            />
           )}
         </main>
         <footer className="app-footer">
@@ -883,15 +918,7 @@ export default function App() {
             setConnectId(selected.id);
             setSelectedId(null);
           }}
-          onRemoveRelationship={(id) => {
-            if (window.confirm('Remove this connection? Both entries will be kept.')) {
-              setWorkspace((current) => ({
-                ...current,
-                relationships: current.relationships.filter((link) => link.id !== id),
-              }));
-              notify('Connection removed.');
-            }
-          }}
+          onRemoveRelationship={removeConnection}
           onRestoreRevision={(revisionId) => {
             if (window.confirm('Restore this revision? Your current version will be saved to history.')) {
               setWorkspace((current) => ({
