@@ -919,49 +919,51 @@ export default function App() {
           </div>
         )}
         <main className="page-content" id="main-content" tabIndex={-1}>
-          {page === 'overview' ? (
-            <Overview {...shared} />
-          ) : page === 'collections' ? (
-            <CollectionsPage
-              {...shared}
-              onCreateCollection={() => setCollectionEditor({})}
-              onEditCollection={(collection) => setCollectionEditor({ collection })}
-            />
-          ) : page === 'timeline' ? (
-            <TimelinePage {...shared} />
-          ) : page === 'relationships' ? (
-            <RelationshipsPage {...shared} onConnect={(id) => setConnectId(id)} />
-          ) : page === 'assistant' ? (
-            <AssistantPage workspace={workspace} cloud={cloud} onOpen={openEntry} />
-          ) : page === 'admin' ? (
-            <AdminPage key={cloud.session?.user.id || 'signed-out'} cloud={cloud} access={adminAccess} />
-          ) : page === 'settings' ? (
-            <SettingsPage
-              workspace={workspace}
-              cloud={cloud}
-              storageBlocked={storageBlocked}
-              onEditUniverse={() => setUniverseEditor(true)}
-              onExportJson={exportJson}
-              onExportMarkdown={exportMarkdown}
-              onExportHtml={exportHtml}
-              onExportZip={exportZip}
-              onImport={importBackup}
-              onImportMarkdown={importMarkdown}
-              onRestore={archiveEntry}
-              onRecoverDraft={(recovered) => setEditor({ type: recovered.value.form.type, recovered })}
-              onStartFresh={startFresh}
-            />
-          ) : (
-            <ArchivePage
-              key={page}
-              {...shared}
-              page={page}
-              onAddLocationParent={addLocationParent}
-              onRemoveLocationParent={removeConnection}
-              onSaveView={saveArchiveView}
-              onDeleteView={deleteArchiveView}
-            />
-          )}
+          <div className="page-transition" key={page}>
+            {page === 'overview' ? (
+              <Overview {...shared} />
+            ) : page === 'collections' ? (
+              <CollectionsPage
+                {...shared}
+                onCreateCollection={() => setCollectionEditor({})}
+                onEditCollection={(collection) => setCollectionEditor({ collection })}
+              />
+            ) : page === 'timeline' ? (
+              <TimelinePage {...shared} />
+            ) : page === 'relationships' ? (
+              <RelationshipsPage {...shared} onConnect={(id) => setConnectId(id)} />
+            ) : page === 'assistant' ? (
+              <AssistantPage workspace={workspace} cloud={cloud} onOpen={openEntry} />
+            ) : page === 'admin' ? (
+              <AdminPage key={cloud.session?.user.id || 'signed-out'} cloud={cloud} access={adminAccess} />
+            ) : page === 'settings' ? (
+              <SettingsPage
+                workspace={workspace}
+                cloud={cloud}
+                storageBlocked={storageBlocked}
+                onEditUniverse={() => setUniverseEditor(true)}
+                onExportJson={exportJson}
+                onExportMarkdown={exportMarkdown}
+                onExportHtml={exportHtml}
+                onExportZip={exportZip}
+                onImport={importBackup}
+                onImportMarkdown={importMarkdown}
+                onRestore={archiveEntry}
+                onRecoverDraft={(recovered) => setEditor({ type: recovered.value.form.type, recovered })}
+                onStartFresh={startFresh}
+              />
+            ) : (
+              <ArchivePage
+                key={page}
+                {...shared}
+                page={page}
+                onAddLocationParent={addLocationParent}
+                onRemoveLocationParent={removeConnection}
+                onSaveView={saveArchiveView}
+                onDeleteView={deleteArchiveView}
+              />
+            )}
+          </div>
         </main>
         <footer className="app-footer">
           <span>✧ &nbsp; MYTHOS CODEX</span>

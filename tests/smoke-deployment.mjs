@@ -53,6 +53,28 @@ try {
   await expect(page.getByRole('button', { name: 'Ask the assistant' })).toBeDisabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
+  await page.waitForFunction(() => localStorage.getItem('mythos-codex.workspace.v1') !== null);
+  const archiveBefore = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem('mythos-codex.workspace.v1') || 'null'),
+  );
+  await page.evaluate(() => {
+    window.location.hash = 'settings';
+  });
+  await expect(page.getByRole('heading', { name: 'Archive settings' })).toBeVisible();
+  await page.getByRole('button', { name: /Parchment/ }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-appearance-scheme', 'light');
+  await page.reload();
+  await expect(page.getByRole('button', { name: /Parchment/ })).toHaveAttribute('aria-pressed', 'true', {
+    timeout: 15_000,
+  });
+  await page.getByText('Fine-tune your space').click();
+  await page.getByLabel('Motion style').selectOption('off');
+  await expect(page.locator('html')).toHaveAttribute('data-motion', 'off');
+  expect(
+    await page.evaluate(() => JSON.parse(localStorage.getItem('mythos-codex.workspace.v1') || 'null')),
+  ).toEqual(archiveBefore);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
   await page.evaluate(() => {
     window.location.hash = 'admin';
   });
@@ -76,7 +98,7 @@ try {
     await api.dispose();
   }
   console.log(
-    'Anonymous deployment smoke passed: welcome, mobile layout, models, admin denial, and API guards.',
+    'Anonymous deployment smoke passed: welcome, mobile layout, appearance, models, admin denial, and API guards.',
   );
 } finally {
   await browser.close();

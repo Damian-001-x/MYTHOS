@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { createSampleWorkspace, snapshotEntry } from '../../src/lib/archive';
+import { APPEARANCE_PRESETS, APPEARANCE_STORAGE_KEY, DEFAULT_APPEARANCE } from '../../src/lib/appearance';
 
 const endpoint = 'https://cloud-test.example.invalid';
 const account = {
@@ -339,6 +340,33 @@ test('shows server-authorized admin signals, confirms cleanup, and sends only ag
   await page.getByRole('button', { name: 'Pause new AI requests' }).click();
   await expect(page.getByText('New AI requests are paused.', { exact: true }).first()).toBeVisible();
   await expect(page.getByRole('button', { name: 'Resume AI requests' })).toBeVisible();
+});
+
+test('the light palette remains readable in the authorized admin console and configured assistant', async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await mockService(page, true);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.addInitScript(({ key, appearance }) => localStorage.setItem(key, JSON.stringify(appearance)), {
+    key: APPEARANCE_STORAGE_KEY,
+    appearance: { ...DEFAULT_APPEARANCE, colors: APPEARANCE_PRESETS[4].colors },
+  });
+  await page.goto('/#admin');
+  await signInFromLanding(page);
+  await expect(page.getByRole('heading', { name: /Admin console/ })).toBeVisible();
+  await expect(page.getByText('private-account@example.invalid')).toBeVisible();
+  await wcag(page);
+  await page.getByRole('button', { name: 'Prepare this snapshot for review' }).click();
+  await wcag(page);
+  await page.getByRole('button', { name: 'Assistant', exact: true }).click();
+  await expect(page.getByRole('radio', { name: /Gemini Primary/ })).toBeEnabled();
+  await wcag(page);
+  await page.setViewportSize({ width: 320, height: 800 });
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+    .toBe(true);
+  await wcag(page);
 });
 
 test('sends only an explicitly selected excerpt with per-request consent, without changing canon', async ({

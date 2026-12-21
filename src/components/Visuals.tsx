@@ -12,6 +12,7 @@ import {
   UserRound,
   type LucideIcon,
 } from 'lucide-react';
+import { allowsExpressiveMotion } from '../lib/appearance';
 import { displayType, formatRelative, type Entry, type EntryType } from '../lib/archive';
 
 export const entryIcons: Record<EntryType, LucideIcon> = {
@@ -97,8 +98,7 @@ export function EntryCard({
   );
 
   function moveArtwork(event: PointerEvent<HTMLElement>) {
-    if (event.pointerType !== 'mouse' || window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-      return;
+    if (event.pointerType !== 'mouse' || !allowsExpressiveMotion()) return;
     const now = event.timeStamp;
     const previous = lastPointer.current;
     lastPointer.current = { x: event.clientX, time: now };

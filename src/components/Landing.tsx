@@ -12,6 +12,7 @@ import {
   LockKeyhole,
   Sparkles,
 } from 'lucide-react';
+import { allowsExpressiveMotion, allowsSmoothMotion } from '../lib/appearance';
 import { cloudClient } from '../lib/cloud';
 import { MythosMark } from './Visuals';
 
@@ -147,7 +148,7 @@ export function Landing({ onGuest }: { onGuest: () => void }) {
     setPassword('');
     if (focus) {
       authRef.current?.scrollIntoView({
-        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+        behavior: allowsSmoothMotion() ? 'smooth' : 'auto',
         block: 'center',
       });
       window.setTimeout(() => emailRef.current?.focus({ preventScroll: true }), 250);
@@ -155,8 +156,7 @@ export function Landing({ onGuest }: { onGuest: () => void }) {
   }
 
   function moveMagnet(event: PointerEvent<HTMLButtonElement>) {
-    if (event.pointerType !== 'mouse' || window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-      return;
+    if (event.pointerType !== 'mouse' || !allowsExpressiveMotion()) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const x = Math.max(-1, Math.min(1, (event.clientX - (rect.left + rect.width / 2)) / (rect.width / 2)));
     const y = Math.max(-1, Math.min(1, (event.clientY - (rect.top + rect.height / 2)) / (rect.height / 2)));

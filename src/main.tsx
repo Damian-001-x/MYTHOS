@@ -11,11 +11,14 @@ import '@fontsource/cormorant-garamond/400-italic.css';
 import '@fontsource/cinzel/500.css';
 import '@fontsource/cinzel/600.css';
 import { Landing, OpeningScreen, RecoveryScreen } from './components/Landing';
+import { AppearanceProvider, applyAppearance, readInitialAppearance } from './components/AppearanceProvider';
+import { allowsSmoothMotion } from './lib/appearance';
 import { cloudClient } from './lib/cloud';
 import './styles.css';
 import './landing.css';
 import './features.css';
 import './immersive.css';
+import './appearance.css';
 
 const App = lazy(() => import('./App'));
 const SharedArchive = lazy(() => import('./components/SharedArchive'));
@@ -42,9 +45,7 @@ function Root() {
     }
   });
   const [ready, setReady] = useState(!cloudClient);
-  const [opening, setOpening] = useState(
-    () => !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
-  );
+  const [opening, setOpening] = useState(() => allowsSmoothMotion());
   const [recovery, setRecovery] = useState(false);
   const archiveMounted = useRef(false);
   useEffect(() => {
@@ -111,8 +112,14 @@ function Root() {
   );
 }
 
+// Apply this device's preferences before React paints the welcome, shared, or archive UI.
+const initialAppearance = readInitialAppearance();
+applyAppearance(initialAppearance.appearance);
+
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <Root />
+    <AppearanceProvider initial={initialAppearance}>
+      <Root />
+    </AppearanceProvider>
   </React.StrictMode>,
 );

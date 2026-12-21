@@ -94,7 +94,7 @@ test('creates a collection and event and exports a restorable backup', async ({ 
   expect(file.suggestedFilename()).toBe('mythos-codex-backup.json');
   const path = await file.path();
   expect(path).not.toBeNull();
-  await page.locator('input[type=file][accept="application/json,.json"]').setInputFiles(path!);
+  await page.getByLabel('Choose a JSON backup').setInputFiles(path!);
   dialog = page.getByRole('dialog');
   await expect(dialog.getByText(/11 entries/)).toBeVisible();
   await dialog.getByRole('button', { name: 'Replace and restore' }).click();
@@ -267,7 +267,7 @@ test('can open a large backup and preserves it for export when storage is full',
   });
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page
-    .locator('input[type=file][accept="application/json,.json"]')
+    .getByLabel('Choose a JSON backup')
     .setInputFiles({ name: 'large-backup.json', mimeType: 'application/json', buffer });
   await expect(page.getByRole('dialog').getByText(/215 entries/)).toBeVisible();
   await page.getByRole('dialog').getByRole('button', { name: 'Replace and restore' }).click();

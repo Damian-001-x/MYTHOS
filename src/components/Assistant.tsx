@@ -216,7 +216,9 @@ export function AssistantRequest({
       <div className="assistant-preview" aria-label="Information to be sent">
         <strong>Context to be sent</strong>
         {context ? (
-          <pre>{context}</pre>
+          <pre tabIndex={0} role="region" aria-label="Context text to be sent">
+            {context}
+          </pre>
         ) : (
           <p>No archive excerpt selected. Your request above will still be sent.</p>
         )}

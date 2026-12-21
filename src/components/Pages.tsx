@@ -30,6 +30,7 @@ import { EmptyState } from './Dialogs';
 import { CloudSettings } from './CloudSettings';
 import { ShareSettings } from './ShareSettings';
 import { DraftRecoverySettings } from './DraftRecoverySettings';
+import { AppearanceStudio } from './AppearanceStudio';
 import { LocationHierarchy } from './LocationHierarchy';
 import { SavedViews, type ViewSettings } from './SavedViews';
 import type { CloudArchive } from '../hooks/useCloudArchive';
@@ -1350,11 +1351,12 @@ export function SettingsPage({
             <span className="eyebrow-star">✦</span> MAKE IT YOURS
           </p>
           <h1>Archive settings</h1>
-          <p className="page-subtitle">Your world, your words, and how you keep them safe.</p>
+          <p className="page-subtitle">Personalize your space and choose how your world is kept safe.</p>
         </div>
       </div>
       <div className="settings-layout">
         <div className="settings-main">
+          <AppearanceStudio />
           <CloudSettings cloud={cloud} storageBlocked={storageBlocked} />
           <ShareSettings workspace={workspace} cloud={cloud} storageBlocked={storageBlocked} />
           <DraftRecoverySettings onRecover={onRecoverDraft} />
