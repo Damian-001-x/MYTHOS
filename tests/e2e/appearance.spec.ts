@@ -235,6 +235,13 @@ test('off and operating-system reduced motion suppress decorative movement while
   await page.getByLabel('Motion style').selectOption('off');
   await expect(page.getByLabel('Animation speed')).toBeDisabled();
   await expect(page.locator('html')).toHaveCSS('scroll-behavior', 'auto');
+  await page.setViewportSize({ width: 320, height: 720 });
+  expect(
+    await page
+      .locator('#archive-navigation')
+      .evaluate((element) => getComputedStyle(element).transitionDelay),
+  ).toBe('0s');
+  await page.setViewportSize({ width: 1280, height: 720 });
   await page.getByRole('button', { name: 'All Entries', exact: true }).click();
   const card = page.locator('.entry-card').first();
   await card.hover();
@@ -330,6 +337,12 @@ test('built-in palettes remain accessible across core screens, welcome, shared r
   await expectAccessible(page);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.getByRole('button', { name: 'Open navigation' }).click();
+  const navigation = page.locator('#archive-navigation');
+  expect(await navigation.evaluate((element) => getComputedStyle(element).transitionDelay)).toBe('0s');
+  await expect(navigation).toHaveClass(/mobile-open/);
+  await expect(navigation.getByRole('button', { name: 'Close navigation' })).toBeFocused();
+  await expect(navigation.getByRole('button', { name: 'Overview', exact: true })).toBeVisible();
+  await expect(navigation.locator('.universe-switcher')).toHaveAccessibleName(/The Aetherian Chronicles/);
   await expectAccessible(page);
 
   const other = await context.newPage();
