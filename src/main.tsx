@@ -15,6 +15,7 @@ import { cloudClient } from './lib/cloud';
 import './styles.css';
 import './landing.css';
 import './features.css';
+import './immersive.css';
 
 const App = lazy(() => import('./App'));
 const SharedArchive = lazy(() => import('./components/SharedArchive'));

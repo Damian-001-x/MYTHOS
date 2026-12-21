@@ -28,26 +28,69 @@ function request(overrides: Record<string, unknown> = {}) {
   return {
     method: 'POST',
     headers: { authorization: 'Bearer valid-user-token' },
-    body: { question: 'Brainstorm a sky city.', context: 'Title: The private city', consent: true },
+    body: {
+      question: 'Brainstorm a sky city.',
+      context: 'Title: The private city',
+      consent: true,
+      profile: 'gemini-primary',
+    },
     ...overrides,
   };
 }
+const policy = {
+  ai_enabled: true,
+  account_limit: 10,
+  global_limit: 100,
+  providers: { gemini: true, openai: true, anthropic: true },
+};
 
-describe('AI server endpoint', () => {
+describe('multi-model AI server endpoint', () => {
   beforeEach(() => {
-    vi.stubEnv('OPENAI_API_KEY', 'server-only-key');
-    vi.stubEnv('OPENAI_MODEL', 'gpt-4o-mini');
+    vi.stubEnv('GEMINI_API_KEY', 'gemini-server-only-key');
+    vi.stubEnv('GEMINI_MODEL', 'gemini-test-flash');
+    vi.stubEnv('GEMINI_ALT_MODEL', 'gemini-test-pro');
+    vi.stubEnv('OPENAI_API_KEY', 'openai-server-only-key');
+    vi.stubEnv('OPENAI_MODEL', 'gpt-test');
+    vi.stubEnv('ANTHROPIC_API_KEY', 'anthropic-server-only-key');
+    vi.stubEnv('ANTHROPIC_MODEL', 'claude-test');
     vi.stubEnv('VITE_SUPABASE_URL', 'https://example.supabase.co');
     vi.stubEnv('VITE_SUPABASE_PUBLISHABLE_KEY', 'sb_publishable_example');
     mocks.getUser.mockReset().mockResolvedValue({ data: { user: { id: 'user-id' } }, error: null });
-    mocks.rpc.mockReset().mockResolvedValue({ data: { remaining: 9 }, error: null });
+    mocks.rpc
+      .mockReset()
+      .mockImplementation(async (name: string) =>
+        name === 'mythos_ai_availability'
+          ? { data: policy, error: null }
+          : { data: { remaining: 9 }, error: null },
+      );
     mocks.createClient.mockReset().mockReturnValue({ auth: { getUser: mocks.getUser }, rpc: mocks.rpc });
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue({
+      vi.fn().mockImplementation(async (url: string) => ({
         ok: true,
-        json: async () => ({ choices: [{ message: { content: 'A city held aloft by old promises.' } }] }),
-      }),
+        json: async () =>
+          url.includes('generativelanguage.googleapis.com')
+            ? {
+                candidates: [
+                  {
+                    content: {
+                      parts: [
+                        { text: 'private thought', thought: true },
+                        { text: 'A city held aloft by old promises.' },
+                      ],
+                    },
+                  },
+                ],
+              }
+            : url.includes('anthropic.com')
+              ? {
+                  content: [
+                    { type: 'thinking', thinking: 'private thought' },
+                    { type: 'text', text: 'A city held aloft by old promises.' },
+                  ],
+                }
+              : { choices: [{ message: { content: 'A city held aloft by old promises.' } }] },
+      })),
     );
   });
   afterEach(() => {
@@ -55,19 +98,23 @@ describe('AI server endpoint', () => {
     vi.unstubAllGlobals();
   });
 
-  it('rejects requests without authentication, explicit consent, and bounded inputs', async () => {
+  it('rejects missing authentication, consent, model selection, unknown fields, and oversized inputs', async () => {
     let res = response();
-    await handler(request({ method: 'GET' }), res);
+    await handler(request({ method: 'PUT' }), res);
     expect(res.code).toBe(405);
+    expect(res.headers.Allow).toBe('GET, POST');
     res = response();
     await handler(request({ headers: {} }), res);
     expect(res.code).toBe(401);
     for (const body of [
-      { question: 'hello', context: '', consent: false },
-      { question: 'hello', context: '', consent: true, wholeArchive: 'should not be accepted' },
-      { question: 'x'.repeat(2001), context: '', consent: true },
-      { question: 'hello', context: 'x'.repeat(6501), consent: true },
-      { question: ' ', context: '', consent: true },
+      { question: 'hello', context: '', consent: false, profile: 'gemini-primary' },
+      { question: 'hello', context: '', consent: true }, // older OpenAI-only client
+      { question: 'hello', context: '', consent: true, profile: '__proto__' },
+      { question: 'hello', context: '', consent: true, profile: 'https://evil.invalid' },
+      { question: 'hello', context: '', consent: true, profile: 'gemini-primary', wholeArchive: 'no' },
+      { question: 'x'.repeat(2001), context: '', consent: true, profile: 'gemini-primary' },
+      { question: 'hello', context: 'x'.repeat(6501), consent: true, profile: 'gemini-primary' },
+      { question: ' ', context: '', consent: true, profile: 'gemini-primary' },
     ]) {
       res = response();
       await handler(request({ body }), res);
@@ -77,57 +124,127 @@ describe('AI server endpoint', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('does not claim quota or contact a provider when the server is unconfigured', async () => {
-    vi.stubEnv('OPENAI_API_KEY', '');
+  it('reports configuration and policy to confirmed users without calling providers or exposing keys', async () => {
+    vi.stubEnv('GEMINI_ALT_MODEL', '');
     const res = response();
-    await handler(request(), res);
-    expect(res.code).toBe(503);
+    await handler(request({ method: 'GET' }), res);
+    expect(res.code).toBe(200);
+    expect(res.headers['Cache-Control']).toBe('no-store');
+    expect(res.body).toMatchObject({
+      ai_enabled: true,
+      account_limit: 10,
+      profiles: [
+        { id: 'gemini-primary', model: 'gemini-test-flash', configured: true, enabled: true },
+        { id: 'gemini-alternate', model: null, configured: false, enabled: true },
+        { id: 'openai', model: 'gpt-test', configured: true, enabled: true },
+        { id: 'anthropic', model: 'claude-test', configured: true, enabled: true },
+      ],
+    });
+    expect(JSON.stringify(res.body)).not.toMatch(/server-only-key|valid-user-token/);
+    expect(mocks.rpc).toHaveBeenCalledWith('mythos_ai_availability');
+    expect(mocks.rpc).not.toHaveBeenCalledWith('mythos_claim_ai_request_for_provider', expect.anything());
+    expect(fetch).not.toHaveBeenCalled();
+
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { code: '42501' } });
+    const denied = response();
+    await handler(request({ method: 'GET' }), denied);
+    expect(denied.code).toBe(403);
+  });
+
+  it('does not claim quota or contact a provider with missing or unsafe server configuration', async () => {
+    for (const value of ['', '../../unsafe', 'gemini-test?key=secret', 'sk-secret']) {
+      vi.stubEnv('GEMINI_MODEL', value);
+      const res = response();
+      await handler(request(), res);
+      expect(res.code).toBe(503);
+    }
     expect(mocks.rpc).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('verifies the session and server-enforced quota before contacting the provider', async () => {
+  it('validates the session, provider policy, and quota before contacting any model', async () => {
     mocks.getUser.mockResolvedValueOnce({ data: { user: null }, error: { message: 'invalid' } });
     let res = response();
     await handler(request(), res);
     expect(res.code).toBe(401);
     expect(mocks.rpc).not.toHaveBeenCalled();
-    mocks.rpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'budget reached' } });
-    res = response();
-    await handler(request(), res);
-    expect(res.code).toBe(429);
-    mocks.rpc.mockResolvedValueOnce({
-      data: null,
-      error: { code: 'P0001', message: 'AI requests are paused by the administrator' },
-    });
-    res = response();
-    await handler(request(), res);
-    expect(res.code).toBe(503);
-    expect(res.body.error).toMatch(/paused/);
+    for (const [message, code] of [
+      ['budget reached', 429],
+      ['AI requests are paused by the administrator', 503],
+      ['AI provider is paused by the administrator', 503],
+    ] as const) {
+      mocks.rpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message } });
+      res = response();
+      await handler(request(), res);
+      expect(res.code).toBe(code);
+    }
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('sends only the explicitly submitted question and excerpt and returns a plain suggestion', async () => {
-    const res = response();
-    await handler(request(), res);
-    expect(res.code).toBe(200);
-    expect(res.headers['Cache-Control']).toBe('no-store');
-    expect(res.body).toEqual({ answer: 'A city held aloft by old promises.', remaining: 9 });
-    expect(mocks.getUser).toHaveBeenCalledWith('valid-user-token');
-    expect(mocks.rpc).toHaveBeenCalledWith('mythos_claim_ai_request');
-    const [url, options] = vi.mocked(fetch).mock.calls[0];
-    expect(url).toBe('https://api.openai.com/v1/chat/completions');
-    const payload = JSON.parse((options as RequestInit).body as string);
-    expect(payload.model).toBe('gpt-4o-mini');
-    expect(JSON.parse(payload.messages[1].content)).toEqual({
-      question: 'Brainstorm a sky city.',
-      context: 'Title: The private city',
-    });
-    expect(JSON.stringify(res.body)).not.toContain('server-only-key');
-    expect(JSON.stringify(res.body)).not.toContain('valid-user-token');
-  });
+  it.each([
+    [
+      'gemini-primary',
+      'gemini',
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-test-flash:generateContent',
+      'gemini-test-flash',
+    ],
+    [
+      'gemini-alternate',
+      'gemini',
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-test-pro:generateContent',
+      'gemini-test-pro',
+    ],
+    ['openai', 'openai', 'https://api.openai.com/v1/chat/completions', 'gpt-test'],
+    ['anthropic', 'anthropic', 'https://api.anthropic.com/v1/messages', 'claude-test'],
+  ])(
+    'sends only explicit context to %s, with no hidden fallback',
+    async (profile, provider, expectedUrl, model) => {
+      const res = response();
+      await handler(
+        request({
+          body: {
+            question: 'Brainstorm a sky city.',
+            context: 'Title: The private city',
+            consent: true,
+            profile,
+          },
+        }),
+        res,
+      );
+      expect(res.code).toBe(200);
+      expect(res.body).toEqual({
+        answer: 'A city held aloft by old promises.',
+        remaining: 9,
+        profile,
+        model,
+      });
+      expect(mocks.getUser).toHaveBeenCalledWith('valid-user-token');
+      expect(mocks.rpc).toHaveBeenCalledWith('mythos_claim_ai_request_for_provider', {
+        p_provider: provider,
+      });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      const [url, options] = vi.mocked(fetch).mock.calls[0];
+      expect(url).toBe(expectedUrl);
+      const payload = JSON.parse((options as RequestInit).body as string);
+      const sent =
+        provider === 'gemini'
+          ? payload.contents[0].parts[0].text
+          : payload.messages[payload.messages.length - 1].content;
+      expect(JSON.parse(sent)).toEqual({
+        question: 'Brainstorm a sky city.',
+        context: 'Title: The private city',
+      });
+      if (provider === 'gemini') {
+        expect((options as RequestInit).headers).toMatchObject({
+          'x-goog-api-key': 'gemini-server-only-key',
+        });
+        expect(String(url)).not.toContain('key');
+      }
+      expect(JSON.stringify(res.body)).not.toMatch(/server-only-key|valid-user-token|private thought/);
+    },
+  );
 
-  it('does not relay provider errors or credentials', async () => {
+  it('does not relay provider errors or automatically try another provider', async () => {
     vi.mocked(fetch).mockResolvedValueOnce({
       ok: false,
       status: 500,
@@ -136,6 +253,20 @@ describe('AI server endpoint', () => {
     const res = response();
     await handler(request(), res);
     expect(res.code).toBe(502);
+    expect(fetch).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(res.body)).not.toMatch(/secret provider detail|server-only-key|valid-user-token/);
+  });
+
+  it('rejects empty, thought-only, or oversized model output', async () => {
+    for (const parts of [[{ text: 'private thought', thought: true }], [{ text: 'x'.repeat(12001) }], []]) {
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ candidates: [{ content: { parts } }] }),
+      } as Response);
+      const res = response();
+      await handler(request(), res);
+      expect(res.code).toBe(502);
+      expect(JSON.stringify(res.body)).not.toContain('private thought');
+    }
   });
 });

@@ -19,6 +19,7 @@ import {
   type AdminOverview,
 } from '../lib/admin';
 import { AssistantRequest } from './Assistant';
+import { AiAdministration } from './AiAdministration';
 import { HoldToConfirm } from './HoldToConfirm';
 
 type Access = { allowed: boolean; checking: boolean; error: boolean; retry: () => void };
@@ -48,6 +49,8 @@ export function AdminPage({ cloud, access }: { cloud: CloudArchive; access: Acce
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [aiContext, setAiContext] = useState('');
+  const [accountQuery, setAccountQuery] = useState('');
+  const [accountStatus, setAccountStatus] = useState('all');
   const accountId = cloud.session?.user.id;
 
   useEffect(() => {
@@ -158,6 +161,14 @@ export function AdminPage({ cloud, access }: { cloud: CloudArchive; access: Acce
     );
   }
 
+  const visibleAccounts =
+    overview?.recent_accounts.filter((account) => {
+      const matchesQuery = (account.email || '').toLowerCase().includes(accountQuery.trim().toLowerCase());
+      const matchesStatus =
+        accountStatus === 'all' || (accountStatus === 'confirmed' ? account.confirmed : !account.confirmed);
+      return matchesQuery && matchesStatus;
+    }) ?? [];
+
   const stats = overview
     ? [
         {
@@ -245,8 +256,22 @@ export function AdminPage({ cloud, access }: { cloud: CloudArchive; access: Acce
               </section>
             ))}
           </div>
+          <div className="admin-command-strip">
+            <ShieldCheck size={18} />
+            <span>
+              <strong>Steward access verified</strong>{' '}
+              <small>Controls are checked by the database and recorded in the audit trail.</small>
+            </span>
+            <span className="admin-command-label">POINT-IN-TIME SNAPSHOT</span>
+          </div>
           <div className="admin-columns">
             <div className="admin-main">
+              <AiAdministration
+                overview={overview}
+                cloud={cloud}
+                refreshVersion={refreshVersion}
+                onRefresh={() => setRefreshVersion((value) => value + 1)}
+              />
               <section className="settings-card" aria-labelledby="admin-accounts">
                 <div className="settings-title">
                   <span className="settings-icon">
@@ -257,7 +282,31 @@ export function AdminPage({ cloud, access }: { cloud: CloudArchive; access: Acce
                     <p>The latest 20 registered accounts, not their archive contents.</p>
                   </div>
                 </div>
-                {overview.recent_accounts.length ? (
+                {overview.recent_accounts.length > 0 && (
+                  <div className="admin-account-filters">
+                    <label className="field">
+                      <span>Search recent accounts</span>
+                      <input
+                        type="search"
+                        value={accountQuery}
+                        onChange={(event) => setAccountQuery(event.target.value)}
+                        placeholder="Search email"
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Account status</span>
+                      <select
+                        value={accountStatus}
+                        onChange={(event) => setAccountStatus(event.target.value)}
+                      >
+                        <option value="all">All statuses</option>
+                        <option value="confirmed">Confirmed</option>
+                        <option value="unconfirmed">Unconfirmed</option>
+                      </select>
+                    </label>
+                  </div>
+                )}
+                {visibleAccounts.length ? (
                   <div className="admin-table-wrap">
                     <table className="admin-table">
                       <thead>
@@ -269,7 +318,7 @@ export function AdminPage({ cloud, access }: { cloud: CloudArchive; access: Acce
                         </tr>
                       </thead>
                       <tbody>
-                        {overview.recent_accounts.map((account, index) => (
+                        {visibleAccounts.map((account, index) => (
                           <tr key={`${account.email}-${account.created_at}-${index}`}>
                             <td>{account.email || 'No email'}</td>
                             <td>{account.confirmed ? 'Confirmed' : 'Unconfirmed'}</td>
@@ -281,7 +330,11 @@ export function AdminPage({ cloud, access }: { cloud: CloudArchive; access: Acce
                     </table>
                   </div>
                 ) : (
-                  <p className="settings-description">No accounts yet.</p>
+                  <p className="settings-description">
+                    {overview.recent_accounts.length
+                      ? 'No recent accounts match these filters.'
+                      : 'No accounts yet.'}
+                  </p>
                 )}
                 <p className="assistant-note">
                   Account suspension, deletion, and role management are not available in this console.
@@ -365,6 +418,7 @@ export function AdminPage({ cloud, access }: { cloud: CloudArchive; access: Acce
                     cloud={cloud}
                     context={aiContext}
                     initialQuestion="Review these point-in-time counts and suggest practical checks for the administrator. Do not infer uptime or incidents."
+                    availabilityVersion={refreshVersion}
                   />
                 )}
               </section>
@@ -395,13 +449,14 @@ export function AdminPage({ cloud, access }: { cloud: CloudArchive; access: Acce
                   <li>
                     <span
                       className={
-                        !overview.ai_enabled || overview.ai_requests_today >= 90
+                        !overview.ai_enabled ||
+                        overview.ai_requests_today >= Math.ceil(overview.ai_global_limit * 0.9)
                           ? 'admin-status-dot warning'
                           : 'admin-status-dot'
                       }
                     />{' '}
                     {overview.ai_enabled
-                      ? `${overview.ai_requests_today}/100 AI request claims today (UTC).`
+                      ? `${overview.ai_requests_today}/${overview.ai_global_limit} AI request claims today (UTC).`
                       : 'New AI requests are paused.'}
                   </li>
                 </ul>
@@ -431,7 +486,12 @@ export function AdminPage({ cloud, access }: { cloud: CloudArchive; access: Acce
                               ? 'Paused new AI requests'
                               : action.action === 'resume_ai_requests'
                                 ? 'Resumed AI requests'
-                                : 'Administrative action'}
+                                : action.action === 'update_ai_limits'
+                                  ? `Updated limits: ${action.details.account_limit ?? '—'} per account / ${action.details.global_limit ?? '—'} global`
+                                  : action.action === 'enable_ai_provider' ||
+                                      action.action === 'disable_ai_provider'
+                                    ? `${action.action === 'enable_ai_provider' ? 'Enabled' : 'Paused'} ${action.details.provider ?? 'AI provider'}`
+                                    : 'Administrative action'}
                         </strong>
                         <span>{dateLabel(action.created_at)}</span>
                       </li>

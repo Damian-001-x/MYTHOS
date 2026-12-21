@@ -1,54 +1,111 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
-import { ArrowRight, BookOpen, Link2, LoaderCircle, ShieldCheck, Sparkles, WandSparkles } from 'lucide-react';
+import {
+  ArrowRight,
+  BookOpen,
+  Link2,
+  LoaderCircle,
+  LockKeyhole,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  WandSparkles,
+} from 'lucide-react';
 import type { CloudArchive } from '../hooks/useCloudArchive';
-import { requestAssistant } from '../lib/assistant';
+import {
+  aiProfiles,
+  getAssistantAvailability,
+  requestAssistant,
+  type AiAvailability,
+  type AiProfileId,
+} from '../lib/assistant';
 import { displayType, type Entry, type Workspace } from '../lib/archive';
 
 export function AssistantRequest({
   cloud,
   context,
   initialQuestion,
+  availabilityVersion = 0,
 }: {
   cloud: CloudArchive;
   context: string;
   initialQuestion: string;
+  availabilityVersion?: number;
 }) {
   const id = useId();
   const [question, setQuestion] = useState(initialQuestion);
+  const [profile, setProfile] = useState<AiProfileId>('gemini-primary');
+  const [availability, setAvailability] = useState<AiAvailability | null>(null);
+  const [availabilityLoading, setAvailabilityLoading] = useState(false);
+  const [availabilityError, setAvailabilityError] = useState('');
+  const [availabilityRetry, setAvailabilityRetry] = useState(0);
   const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [answer, setAnswer] = useState('');
+  const [answerModel, setAnswerModel] = useState('');
   const [remaining, setRemaining] = useState<number | null>(null);
   const generation = useRef(0);
   const sessionId = cloud.session?.user.id;
+  const chosen = aiProfiles.find((option) => option.id === profile)!;
+  const chosenStatus = availability?.profiles.find((option) => option.id === profile);
+  const canRequest = Boolean(availability?.ai_enabled && chosenStatus?.configured && chosenStatus.enabled);
 
-  // Consent is specific to the current question and context, not a persistent
-  // permission to send the archive on later requests. Ignore late replies after
-  // either the selected excerpt or the signed-in account changes.
+  useEffect(() => {
+    let active = true;
+    setAvailability(null);
+    setAvailabilityError('');
+    if (!sessionId) {
+      setAvailabilityLoading(false);
+      return () => {
+        active = false;
+      };
+    }
+    setAvailabilityLoading(true);
+    getAssistantAvailability(sessionId)
+      .then((result) => {
+        if (active) setAvailability(result);
+      })
+      .catch((reason: unknown) => {
+        if (active)
+          setAvailabilityError(
+            reason instanceof Error ? reason.message : 'Could not check AI model availability.',
+          );
+      })
+      .finally(() => {
+        if (active) setAvailabilityLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [sessionId, availabilityRetry, availabilityVersion]);
+
+  // Consent is specific to the current question, context, and provider. Ignore
+  // late replies after a selected excerpt, provider, or account changes.
   useEffect(() => {
     generation.current += 1;
     setConsent(false);
     setAnswer('');
+    setAnswerModel('');
     setRemaining(null);
     setFeedback('');
     setBusy(false);
     return () => {
       generation.current += 1;
     };
-  }, [context, sessionId]);
+  }, [context, sessionId, profile]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!consent || !question.trim() || !sessionId || busy) return;
+    if (!consent || !question.trim() || !sessionId || busy || !canRequest) return;
     const started = ++generation.current;
     setBusy(true);
     setFeedback('');
     setAnswer('');
     try {
-      const result = await requestAssistant(question, context, sessionId);
+      const result = await requestAssistant(question, context, sessionId, profile);
       if (generation.current !== started) return;
       setAnswer(result.answer);
+      setAnswerModel(result.model);
       setRemaining(result.remaining);
       setConsent(false);
     } catch (reason) {
@@ -62,6 +119,84 @@ export function AssistantRequest({
 
   return (
     <form className="assistant-form" onSubmit={(event) => void submit(event)}>
+      <fieldset className="model-picker">
+        <legend>Choose your model</legend>
+        <p className="model-picker-note">
+          Gemini is the default. Choose another provider explicitly; requests never switch automatically.
+        </p>
+        <div className="model-grid">
+          {aiProfiles.map((option) => {
+            const status = availability?.profiles.find((item) => item.id === option.id);
+            const disabled =
+              busy ||
+              !sessionId ||
+              !availability ||
+              !availability.ai_enabled ||
+              !status?.configured ||
+              !status.enabled;
+            const statusText = !sessionId
+              ? 'Sign in to check'
+              : availabilityLoading
+                ? 'Checking configuration…'
+                : !availability
+                  ? 'Status unavailable'
+                  : !availability.ai_enabled
+                    ? 'AI paused'
+                    : !status?.enabled
+                      ? 'Provider paused'
+                      : !status?.configured
+                        ? 'Not configured'
+                        : `Configured · ${status.model}`;
+            return (
+              <label
+                className={`model-choice ${profile === option.id ? 'selected' : ''} ${disabled ? 'unavailable' : ''}`}
+                key={option.id}
+              >
+                <input
+                  type="radio"
+                  name={`${id}-model`}
+                  value={option.id}
+                  checked={profile === option.id}
+                  disabled={disabled}
+                  onChange={() => {
+                    setConsent(false);
+                    setProfile(option.id);
+                  }}
+                />
+                <span className={`model-orb model-orb-${option.provider}`} aria-hidden="true">
+                  <Sparkles size={17} />
+                </span>
+                <span className="model-choice-copy">
+                  <strong>
+                    {option.title} <em>{option.subtitle}</em>
+                  </strong>
+                  <small>{statusText}</small>
+                </span>
+                <span className="model-choice-indicator" aria-hidden="true" />
+              </label>
+            );
+          })}
+        </div>
+        {availabilityError && (
+          <p className="model-status-error" role="status">
+            {availabilityError}{' '}
+            <button type="button" onClick={() => setAvailabilityRetry((value) => value + 1)}>
+              <RefreshCw size={13} /> Retry
+            </button>
+          </p>
+        )}
+        {availability && !availability.ai_enabled && (
+          <p className="model-status-error" role="status">
+            New AI requests are paused by the administrator.
+          </p>
+        )}
+        {availability && availability.ai_enabled && !canRequest && (
+          <p className="model-status-error" role="status">
+            Choose a configured, enabled model to continue.
+          </p>
+        )}
+        <p className="model-picker-note">Configuration is not a live provider health or billing check.</p>
+      </fieldset>
       <label className="field" htmlFor={`${id}-question`}>
         <span>Your request</span>
         <textarea
@@ -87,9 +222,12 @@ export function AssistantRequest({
         )}
       </div>
       <p className="assistant-disclosure">
-        Your request and the context shown above are sent to OpenAI through this server. OpenAI’s data and
-        retention policies apply. Do not include anything you do not want to share. Suggestions can be wrong;
-        they never change your archive automatically.
+        <LockKeyhole size={14} aria-hidden="true" />
+        <span>
+          Your request and the context shown above are sent to {chosen.company} through this server.{' '}
+          {chosen.company}’s data and retention policies apply. Do not include anything you do not want to
+          share. Suggestions can be wrong; they never change your archive automatically.
+        </span>
       </p>
       <label className="assistant-consent">
         <input
@@ -98,7 +236,7 @@ export function AssistantRequest({
           disabled={busy}
           onChange={(event) => setConsent(event.target.checked)}
         />
-        <span>I agree to send this request and the displayed context to OpenAI.</span>
+        <span>I agree to send this request and the displayed context to {chosen.company}.</span>
       </label>
       {!cloud.session && <p className="assistant-note">Sign in under Settings to use AI assistance.</p>}
       <div className="settings-actions">
@@ -106,7 +244,7 @@ export function AssistantRequest({
           className="button button-gold progress-button"
           type="submit"
           aria-busy={busy}
-          disabled={!cloud.session || !consent || busy || !question.trim()}
+          disabled={!cloud.session || !canRequest || !consent || busy || !question.trim()}
         >
           {busy ? (
             <>
@@ -118,7 +256,10 @@ export function AssistantRequest({
             </>
           )}
         </button>
-        <span className="assistant-note">Up to 10 requests per confirmed account per UTC day.</span>
+        <span className="assistant-note">
+          Up to {availability?.account_limit ?? 10} requests per confirmed account per UTC day. Provider
+          failures consume a request.
+        </span>
       </div>
       {feedback && (
         <p className="assistant-error" role="alert">
@@ -132,7 +273,10 @@ export function AssistantRequest({
             <strong>For your consideration</strong>
           </div>
           <p>{answer}</p>
-          {remaining !== null && <small>{remaining} personal requests remaining today.</small>}
+          <small>
+            Model: {answerModel}
+            {remaining !== null ? ` · ${remaining} personal requests remaining today.` : ''}
+          </small>
         </section>
       )}
     </form>
@@ -208,6 +352,19 @@ export function AssistantPage({
           <p className="page-subtitle">Find a thread to follow. Your judgment remains the final word.</p>
         </div>
       </div>
+      <div className="assistant-hero">
+        <div className="assistant-hero-orbit" aria-hidden="true">
+          <Sparkles size={31} />
+        </div>
+        <div>
+          <p className="eyebrow">✦ A PARTNER FOR THE POSSIBLE</p>
+          <h2>
+            Every world begins with <em>what if.</em>
+          </h2>
+          <p>Explore new ideas with your choice of model, on your terms.</p>
+        </div>
+        <span className="assistant-hero-label">GEMINI FIRST · YOUR CHOICE ALWAYS</span>
+      </div>
       <div className="assistant-layout">
         <section className="settings-card assistant-main" aria-labelledby="assistant-heading">
           <div className="settings-title">
@@ -220,8 +377,7 @@ export function AssistantPage({
             </div>
           </div>
           <p className="settings-description">
-            AI requires a server-side OpenAI configuration and a confirmed account. Availability is checked
-            when you send a request.
+            Select a configured model and review exactly what will be sent. A confirmed account is required.
           </p>
           <label className="field assistant-select">
             <span>Optional entry excerpt</span>

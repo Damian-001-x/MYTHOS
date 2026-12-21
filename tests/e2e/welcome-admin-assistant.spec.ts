@@ -17,11 +17,14 @@ const account = {
 async function mockService(
   page: Page,
   isAdmin = false,
-  options: { adminDelayMs?: number; assistantDelayMs?: number } = {},
+  options: { adminDelayMs?: number; assistantDelayMs?: number; geminiConfigured?: boolean } = {},
 ) {
   const requests: Array<{ path: string; body: unknown }> = [];
   let expired = 2;
   let aiEnabled = true;
+  let accountLimit = 10;
+  let globalLimit = 100;
+  const providers = { gemini: true, openai: true, anthropic: true };
   const now = '2026-12-21T12:00:00.000Z';
   const sample = createSampleWorkspace();
   await page.route(`${endpoint}/**`, async (route) => {
@@ -78,6 +81,13 @@ async function mockService(
         expired_shares: expired,
         ai_enabled: aiEnabled,
         ai_requests_today: 1,
+        ai_account_limit: accountLimit,
+        ai_global_limit: globalLimit,
+        ai_providers: providers,
+        ai_usage_history: Array.from({ length: 7 }, (_, i) => ({
+          day: `2026-12-${String(15 + i).padStart(2, '0')}`,
+          requests: i === 6 ? 1 : 0,
+        })),
         recent_accounts: [
           {
             email: 'private-account@example.invalid',
@@ -100,6 +110,18 @@ async function mockService(
       aiEnabled = (body as { p_enabled: boolean }).p_enabled;
       return json(aiEnabled);
     }
+    if (url.pathname === '/rest/v1/rpc/mythos_admin_set_ai_limits') {
+      if (!isAdmin) return json({ code: '42501', message: 'Administrator access denied' }, 403);
+      accountLimit = (body as { p_account_limit: number }).p_account_limit;
+      globalLimit = (body as { p_global_limit: number }).p_global_limit;
+      return json({ account_limit: accountLimit, global_limit: globalLimit });
+    }
+    if (url.pathname === '/rest/v1/rpc/mythos_admin_set_ai_provider') {
+      if (!isAdmin) return json({ code: '42501', message: 'Administrator access denied' }, 403);
+      const change = body as { p_provider: keyof typeof providers; p_enabled: boolean };
+      providers[change.p_provider] = change.p_enabled;
+      return json(change.p_enabled);
+    }
     if (url.pathname === '/rest/v1/rpc/mythos_read_share')
       return json({
         name: 'A shared world',
@@ -108,13 +130,61 @@ async function mockService(
     return json({ message: `Unexpected mock request: ${method} ${url.pathname}` }, 404);
   });
   await page.route('**/api/assistant', async (route) => {
-    requests.push({ path: '/api/assistant', body: route.request().postDataJSON() });
+    if (route.request().method() === 'GET') {
+      requests.push({ path: '/api/assistant/models', body: null });
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ai_enabled: aiEnabled,
+          account_limit: accountLimit,
+          global_limit: globalLimit,
+          profiles: [
+            {
+              id: 'gemini-primary',
+              provider: 'gemini',
+              configured: options.geminiConfigured !== false,
+              enabled: providers.gemini,
+              model: options.geminiConfigured === false ? null : 'gemini-test-primary',
+            },
+            {
+              id: 'gemini-alternate',
+              provider: 'gemini',
+              configured: true,
+              enabled: providers.gemini,
+              model: 'gemini-test-alternate',
+            },
+            {
+              id: 'openai',
+              provider: 'openai',
+              configured: true,
+              enabled: providers.openai,
+              model: 'openai-test-model',
+            },
+            {
+              id: 'anthropic',
+              provider: 'anthropic',
+              configured: true,
+              enabled: providers.anthropic,
+              model: 'claude-test-model',
+            },
+          ],
+        }),
+      });
+    }
+    const body = route.request().postDataJSON() as { profile: string };
+    requests.push({ path: '/api/assistant', body });
     if (options.assistantDelayMs)
       await new Promise((resolve) => setTimeout(resolve, options.assistantDelayMs));
     return route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ answer: 'A reviewable suggestion, not a canon edit.', remaining: 9 }),
+      body: JSON.stringify({
+        answer: 'A reviewable suggestion, not a canon edit.',
+        remaining: 9,
+        profile: body.profile,
+        model: 'test-model',
+      }),
     });
   });
   return requests;
@@ -300,6 +370,103 @@ test('sends only an explicitly selected excerpt with per-request consent, withou
   expect(sent.consent).toBe(true);
   expect(await page.evaluate(() => localStorage.getItem('mythos-codex.workspace.v1'))).toBe(before);
   await expect(page.getByRole('checkbox', { name: /I agree to send/ })).not.toBeChecked();
+});
+
+test('defaults to Gemini and requires fresh consent when a different provider is chosen', async ({
+  page,
+}) => {
+  const requests = await mockService(page);
+  await page.goto('/#assistant');
+  await signInFromLanding(page);
+  const gemini = page.getByRole('radio', { name: /Gemini Primary/ });
+  await expect(gemini).toBeChecked();
+  await expect(gemini).toBeEnabled();
+  const consent = page.getByRole('checkbox', { name: /I agree to send/ });
+  await consent.check();
+  const openai = page.getByRole('radio', { name: /OpenAI Alternative/ });
+  await page.locator('label.model-choice').filter({ has: openai }).click();
+  await expect(openai).toBeChecked();
+  await expect(consent).not.toBeChecked();
+  await expect(
+    page.getByText('I agree to send this request and the displayed context to OpenAI.'),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Ask the assistant' })).toBeDisabled();
+  await consent.check();
+  await page.getByRole('button', { name: 'Ask the assistant' }).click();
+  await expect(page.getByLabel('Assistant suggestion')).toContainText('Model: test-model');
+  expect(requests.find((item) => item.path === '/api/assistant')?.body).toMatchObject({
+    profile: 'openai',
+    consent: true,
+  });
+  expect(requests.filter((item) => item.path === '/api/assistant')).toHaveLength(1);
+});
+
+test('does not silently select another model when Gemini is not configured', async ({ page }) => {
+  const requests = await mockService(page, false, { geminiConfigured: false });
+  await page.goto('/#assistant');
+  await signInFromLanding(page);
+  const gemini = page.getByRole('radio', { name: /Gemini Primary/ });
+  await expect(gemini).toBeChecked();
+  await expect(gemini).toBeDisabled();
+  await expect(page.getByText('Choose a configured, enabled model to continue.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Ask the assistant' })).toBeDisabled();
+  expect(requests.filter((item) => item.path === '/api/assistant')).toHaveLength(0);
+  const claude = page.getByRole('radio', { name: /Claude Alternative/ });
+  await page.locator('label.model-choice').filter({ has: claude }).click();
+  await expect(
+    page.getByText('I agree to send this request and the displayed context to Anthropic.'),
+  ).toBeVisible();
+  await page.getByRole('checkbox', { name: /I agree to send/ }).check();
+  await page.getByRole('button', { name: 'Ask the assistant' }).click();
+  await expect(page.getByLabel('Assistant suggestion')).toBeVisible();
+  expect(requests.find((item) => item.path === '/api/assistant')?.body).toMatchObject({
+    profile: 'anthropic',
+  });
+});
+
+test('lets an administrator search recent accounts and review policy changes before applying them', async ({
+  page,
+}) => {
+  const requests = await mockService(page, true);
+  await page.goto('/#admin');
+  await signInFromLanding(page);
+  await expect(page.getByRole('heading', { name: 'Model control' })).toBeVisible();
+  await expect(page.getByLabel('AI request claims by day').locator('li')).toHaveCount(7);
+  await page.getByLabel('Search recent accounts').fill('no-such-account');
+  await expect(page.getByText('No recent accounts match these filters.')).toBeVisible();
+  await page.getByLabel('Search recent accounts').clear();
+  await expect(page.getByText('private-account@example.invalid')).toBeVisible();
+  await page.getByLabel('Per account (1–10)').fill('4');
+  await page.getByLabel('Global (1–100)').fill('30');
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await page.getByRole('button', { name: 'Save limits' }).click();
+  expect(requests.filter((item) => item.path.endsWith('mythos_admin_set_ai_limits'))).toHaveLength(0);
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: 'Save limits' }).click();
+  await expect(page.getByText('Daily AI limits updated.')).toBeVisible();
+  expect(requests.find((item) => item.path.endsWith('mythos_admin_set_ai_limits'))?.body).toEqual({
+    p_account_limit: 4,
+    p_global_limit: 30,
+  });
+  await expect(page.getByText('1/30 AI request claims today (UTC).')).toBeVisible();
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: 'Pause Gemini' }).click();
+  await expect(page.getByRole('button', { name: 'Enable Gemini' })).toBeVisible();
+  expect(requests.find((item) => item.path.endsWith('mythos_admin_set_ai_provider'))?.body).toEqual({
+    p_provider: 'gemini',
+    p_enabled: false,
+  });
+});
+
+test('keeps the model selector usable without horizontal overflow on a narrow screen', async ({ page }) => {
+  await mockService(page);
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/#assistant');
+  await signInFromLanding(page);
+  await expect(page.getByRole('radio', { name: /Gemini Primary/ })).toBeEnabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await wcag(page);
 });
 
 test('offers a safe hold shortcut, cancels a drag, and retains a keyboard confirmation path', async ({
