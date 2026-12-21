@@ -1,0 +1,296 @@
+import { expect, test, type Page } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+import { createSampleWorkspace, snapshotEntry } from '../../src/lib/archive';
+
+const endpoint = 'https://cloud-test.example.invalid';
+const account = {
+  id: '33333333-3333-4333-8333-333333333333',
+  email: 'omnigodxgamez@gmail.com',
+  email_confirmed_at: '2026-01-01T00:00:00Z',
+  aud: 'authenticated',
+  role: 'authenticated',
+  app_metadata: {},
+  user_metadata: {},
+  created_at: '2026-01-01T00:00:00Z',
+};
+
+async function mockService(page: Page, isAdmin = false) {
+  const requests: Array<{ path: string; body: unknown }> = [];
+  let expired = 2;
+  let aiEnabled = true;
+  const now = '2026-12-21T12:00:00.000Z';
+  const sample = createSampleWorkspace();
+  await page.route(`${endpoint}/**`, async (route) => {
+    const url = new URL(route.request().url());
+    const method = route.request().method();
+    if (method === 'OPTIONS')
+      return route.fulfill({
+        status: 204,
+        headers: {
+          'access-control-allow-origin': '*',
+          'access-control-allow-headers': '*',
+          'access-control-allow-methods': '*',
+        },
+      });
+    let body: unknown = null;
+    try {
+      body = route.request().postDataJSON();
+    } catch {
+      /* A GET has no JSON body. */
+    }
+    requests.push({ path: url.pathname, body });
+    const json = (data: unknown, status = 200) =>
+      route.fulfill({
+        status,
+        contentType: 'application/json',
+        body: JSON.stringify(data),
+        headers: { 'access-control-allow-origin': '*' },
+      });
+    if (url.pathname === '/auth/v1/token')
+      return json({
+        access_token: 'mock.header.signature',
+        refresh_token: 'mock-refresh',
+        token_type: 'bearer',
+        expires_in: 3600,
+        expires_at: Math.floor(Date.now() / 1000) + 3600,
+        user: account,
+      });
+    if (url.pathname === '/auth/v1/user') return json(account);
+    if (url.pathname === '/auth/v1/signup') return json({ ...account, email_confirmed_at: null });
+    if (url.pathname === '/auth/v1/recover') return json({});
+    if (url.pathname === '/rest/v1/mythos_universes') return json([]);
+    if (url.pathname === '/rest/v1/rpc/mythos_is_super_admin') return json(isAdmin);
+    if (url.pathname === '/rest/v1/rpc/mythos_admin_overview') {
+      if (!isAdmin) return json({ code: '42501', message: 'Administrator access denied' }, 403);
+      return json({
+        generated_at: now,
+        accounts: 7,
+        confirmed_accounts: 5,
+        universes: 4,
+        entries: 32,
+        updates_24h: 2,
+        active_shares: 3,
+        expired_shares: expired,
+        ai_enabled: aiEnabled,
+        ai_requests_today: 1,
+        recent_accounts: [
+          {
+            email: 'private-account@example.invalid',
+            created_at: now,
+            confirmed: true,
+            last_sign_in_at: null,
+          },
+        ],
+        recent_actions: expired ? [] : [{ action: 'cleanup_expired_shares', affected: 2, created_at: now }],
+      });
+    }
+    if (url.pathname === '/rest/v1/rpc/mythos_admin_cleanup_expired_shares') {
+      if (!isAdmin) return json({ code: '42501', message: 'Administrator access denied' }, 403);
+      const removed = expired;
+      expired = 0;
+      return json(removed);
+    }
+    if (url.pathname === '/rest/v1/rpc/mythos_admin_set_ai_enabled') {
+      if (!isAdmin) return json({ code: '42501', message: 'Administrator access denied' }, 403);
+      aiEnabled = (body as { p_enabled: boolean }).p_enabled;
+      return json(aiEnabled);
+    }
+    if (url.pathname === '/rest/v1/rpc/mythos_read_share')
+      return json({
+        name: 'A shared world',
+        entries: [{ ...snapshotEntry(sample.entries[0]), id: sample.entries[0].id, image: '' }],
+      });
+    return json({ message: `Unexpected mock request: ${method} ${url.pathname}` }, 404);
+  });
+  await page.route('**/api/assistant', async (route) => {
+    requests.push({ path: '/api/assistant', body: route.request().postDataJSON() });
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ answer: 'A reviewable suggestion, not a canon edit.', remaining: 9 }),
+    });
+  });
+  return requests;
+}
+
+async function signInFromLanding(page: Page) {
+  await page.getByLabel('Email address').fill(account.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Enter the Codex' }).click();
+}
+
+async function wcag(page: Page) {
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(
+    results.violations.map(({ id, nodes }) => ({ id, targets: nodes.map((node) => node.target) })),
+  ).toEqual([]);
+}
+
+test('welcomes users first, supports registration and password reset, and does not create an archive until entered', async ({
+  page,
+}) => {
+  const requests = await mockService(page);
+  await page.goto('/#characters');
+  await expect(page.getByRole('heading', { name: 'Welcome, Archivist.' })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('mythos-codex.workspace.v1'))).toBeNull();
+  await wcag(page);
+  await page.getByRole('button', { name: 'Create account', exact: true }).click();
+  await page.getByLabel('Email address').fill(account.email);
+  await page.getByLabel('Password', { exact: true }).fill('my private password');
+  await page.getByRole('button', { name: 'Create my account' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'confirm your email' })).toBeVisible();
+  expect(requests.find((item) => item.path === '/auth/v1/signup')?.body).toMatchObject({
+    email: account.email,
+    password: 'my private password',
+  });
+  await page.getByRole('button', { name: 'Sign in', exact: true }).last().click();
+  await page.getByRole('button', { name: 'Forgot password?' }).click();
+  await page.getByRole('button', { name: 'Send reset link' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'check your inbox' })).toBeVisible();
+  expect(requests.some((item) => item.path === '/auth/v1/recover')).toBe(true);
+  await page.getByRole('button', { name: 'Back to sign in' }).click();
+  await signInFromLanding(page);
+  await expect(page.getByRole('heading', { name: /Characters/ }).first()).toBeVisible();
+  expect(requests.some((item) => item.path === '/rest/v1/rpc/mythos_save_universe')).toBe(false);
+});
+
+test('preserves password-recovery links and anonymous share links', async ({ page, context }) => {
+  const requests = await mockService(page);
+  await page.goto(
+    '/#access_token=mock.header.signature&refresh_token=mock-refresh&expires_in=3600&token_type=bearer&type=recovery',
+  );
+  await expect(page.getByRole('heading', { name: 'Choose a new password.' })).toBeVisible();
+  await page.getByLabel('New password').fill('another private password');
+  await page.getByRole('button', { name: 'Update password' }).click();
+  await expect(page.getByRole('heading', { name: 'Welcome back, Archivist.' })).toBeVisible();
+  expect(
+    requests.some(
+      (item) =>
+        item.path === '/auth/v1/user' &&
+        (item.body as { password?: string } | null)?.password === 'another private password',
+    ),
+  ).toBe(true);
+
+  const anonymousContext = await context.browser()!.newContext();
+  const anonymous = await anonymousContext.newPage();
+  await mockService(anonymous);
+  await anonymous.goto('/#share/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+  await expect(anonymous.getByRole('heading', { name: 'A shared world' })).toBeVisible();
+  await expect(anonymous.getByRole('heading', { name: 'Elowen Veyr' })).toBeVisible();
+  expect(await anonymous.evaluate(() => localStorage.getItem('mythos-codex.workspace.v1'))).toBeNull();
+  await anonymousContext.close();
+});
+
+test('does not unmount an open editor if a recovery event arrives from another tab', async ({ page }) => {
+  await mockService(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Continue with a local archive' }).click();
+  await page.getByRole('button', { name: 'New entry', exact: true }).first().click();
+  const editor = page.getByRole('dialog');
+  await editor.getByLabel(/Entry name/).fill('An unsaved story');
+  await page.evaluate((user) => {
+    const channel = new BroadcastChannel('sb-cloud-test-auth-token');
+    channel.postMessage({
+      event: 'PASSWORD_RECOVERY',
+      session: {
+        access_token: 'mock.header.signature',
+        refresh_token: 'mock-refresh',
+        expires_in: 3600,
+        token_type: 'bearer',
+        user,
+      },
+    });
+    setTimeout(() => channel.close(), 100);
+  }, account);
+  await expect(page).toHaveTitle('Settings · Mythos Codex');
+  await expect(editor.getByLabel(/Entry name/)).toHaveValue('An unsaved story');
+  await expect(page.getByRole('heading', { name: 'Choose a new password.' })).toHaveCount(0);
+});
+
+test('keeps a local-only path, responsive welcome layout, and reduced motion', async ({ page }) => {
+  await mockService(page);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Welcome, Archivist.' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.getByRole('button', { name: 'Continue with a local archive' }).click();
+  await expect(page.getByRole('heading', { name: 'Welcome back, Archivist.' })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Welcome back, Archivist.' })).toBeVisible();
+});
+
+test('does not grant admin access from the email displayed in the browser', async ({ page }) => {
+  await mockService(page, false);
+  await page.goto('/#admin');
+  await signInFromLanding(page);
+  await expect(page.getByText('A verified administrator account is required.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Admin console' })).toHaveCount(0);
+});
+
+test('shows server-authorized admin signals, confirms cleanup, and sends only aggregate metrics for AI review', async ({
+  page,
+}) => {
+  const requests = await mockService(page, true);
+  await page.goto('/#admin');
+  await signInFromLanding(page);
+  await expect(page.getByRole('heading', { name: /Admin console/ })).toBeVisible();
+  await expect(page.getByText('private-account@example.invalid')).toBeVisible();
+  await wcag(page);
+  await page.getByRole('button', { name: 'Prepare this snapshot for review' }).click();
+  await expect(page.getByLabel('Information to be sent')).toContainText('"accounts": 7');
+  await expect(page.getByLabel('Information to be sent')).not.toContainText(
+    'private-account@example.invalid',
+  );
+  await page.getByRole('checkbox', { name: /I agree to send/ }).check();
+  await page.getByRole('button', { name: 'Ask the assistant' }).click();
+  await expect(page.getByLabel('Assistant suggestion')).toContainText('reviewable suggestion');
+  const sent = requests.find((item) => item.path === '/api/assistant')?.body as {
+    context: string;
+    consent: boolean;
+  };
+  expect(sent.consent).toBe(true);
+  expect(sent.context).not.toContain('private-account@example.invalid');
+  expect(sent.context).not.toContain('Elowen');
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: 'Remove expired links' }).click();
+  await expect(page.getByText('Removed 2 expired links.')).toBeVisible();
+  await expect(page.getByText('No expired links to clean up.')).toBeVisible();
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: 'Pause new AI requests' }).click();
+  await expect(page.getByText('New AI requests are paused.', { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Resume AI requests' })).toBeVisible();
+});
+
+test('sends only an explicitly selected excerpt with per-request consent, without changing canon', async ({
+  page,
+}) => {
+  const requests = await mockService(page);
+  await page.goto('/#assistant');
+  await signInFromLanding(page);
+  await expect(page.getByRole('heading', { name: 'Archivist’s assistant' })).toBeVisible();
+  await wcag(page);
+  expect(requests.filter((item) => item.path === '/api/assistant')).toHaveLength(0);
+  const before = await page.evaluate(() => localStorage.getItem('mythos-codex.workspace.v1'));
+  await page.getByLabel('Optional entry excerpt').selectOption({ label: 'Elowen Veyr · Character' });
+  await expect(page.getByLabel('Information to be sent')).toContainText('Title: Elowen Veyr');
+  await page.getByRole('checkbox', { name: /I agree to send/ }).check();
+  await page.getByLabel('Your request').fill('Suggest a possible secret.');
+  await expect(page.getByRole('button', { name: 'Ask the assistant' })).toBeDisabled();
+  await page.getByRole('checkbox', { name: /I agree to send/ }).check();
+  await page.getByRole('button', { name: 'Ask the assistant' }).click();
+  await expect(page.getByLabel('Assistant suggestion')).toContainText('reviewable suggestion');
+  const sent = requests.find((item) => item.path === '/api/assistant')?.body as {
+    question: string;
+    context: string;
+    consent: boolean;
+  };
+  expect(sent.question).toBe('Suggest a possible secret.');
+  expect(sent.context).toContain('Title: Elowen Veyr');
+  expect(sent.context).not.toContain('Title: The Astral Compass');
+  expect(sent.consent).toBe(true);
+  expect(await page.evaluate(() => localStorage.getItem('mythos-codex.workspace.v1'))).toBe(before);
+  await expect(page.getByRole('checkbox', { name: /I agree to send/ })).not.toBeChecked();
+});

@@ -1,3 +1,4 @@
+import { openLocalArchive } from './helpers';
 import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
@@ -11,7 +12,7 @@ async function expectNoWcagViolations(page: Page) {
 }
 
 test('core screens have no automatically detectable WCAG A/AA violations', async ({ page }) => {
-  await page.goto('/');
+  await openLocalArchive(page);
   await expectNoWcagViolations(page);
   await page.getByRole('button', { name: 'New entry', exact: true }).first().click();
   await expectNoWcagViolations(page);

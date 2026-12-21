@@ -1,3 +1,4 @@
+import { openLocalArchive } from './helpers';
 import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { snapshotEntry, type Workspace } from '../../src/lib/archive';
@@ -220,7 +221,7 @@ async function mockCloud(page: Page) {
 test('requires an explicit upload, autosaves, and protects a newer cloud revision', async ({ page }) => {
   const cloud = await mockCloud(page);
   page.on('dialog', (dialog) => dialog.accept());
-  await page.goto('/#settings');
+  await openLocalArchive(page, '/#settings');
   await page.getByLabel('Email address').fill(user.email);
   await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -280,7 +281,7 @@ test('reconnects safely after reload and asks before uploading offline edits', a
   const cloud = await mockCloud(page);
   let accept = true;
   page.on('dialog', (dialog) => (accept ? dialog.accept() : dialog.dismiss()));
-  await page.goto('/#settings');
+  await openLocalArchive(page, '/#settings');
   await page.getByLabel('Email address').fill(user.email);
   await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -323,7 +324,7 @@ test('syncs saved views, reconnects cleanly, and preserves both sides of a revis
 }) => {
   const cloud = await mockCloud(page);
   page.on('dialog', (dialog) => dialog.accept());
-  await page.goto('/#settings');
+  await openLocalArchive(page, '/#settings');
   await page.getByLabel('Email address').fill(user.email);
   await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -367,7 +368,7 @@ test('syncs saved views, reconnects cleanly, and preserves both sides of a revis
 test('does not reconnect divergent local edits over a newer cloud version', async ({ page }) => {
   const cloud = await mockCloud(page);
   page.on('dialog', (dialog) => dialog.accept());
-  await page.goto('/#settings');
+  await openLocalArchive(page, '/#settings');
   await page.getByLabel('Email address').fill(user.email);
   await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -395,7 +396,7 @@ test('does not reconnect divergent local edits over a newer cloud version', asyn
 test('does not overwrite browser storage changed while a cloud universe is loading', async ({ page }) => {
   const cloud = await mockCloud(page);
   page.on('dialog', (dialog) => dialog.accept());
-  await page.goto('/#settings');
+  await openLocalArchive(page, '/#settings');
   await page.getByLabel('Email address').fill(user.email);
   await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -421,7 +422,7 @@ test('does not overwrite browser storage changed while a cloud universe is loadi
 test('does not expose a remembered connection to a different account', async ({ page }) => {
   const cloud = await mockCloud(page);
   page.on('dialog', (dialog) => dialog.accept());
-  await page.goto('/#settings');
+  await openLocalArchive(page, '/#settings');
   await page.getByLabel('Email address').fill(user.email);
   await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -450,7 +451,7 @@ test('does not expose a remembered connection to a different account', async ({ 
 test('publishes only selected entries as a revocable, anonymous read-only snapshot', async ({ page }) => {
   await mockCloud(page);
   page.on('dialog', (dialog) => dialog.accept());
-  await page.goto('/#settings');
+  await openLocalArchive(page, '/#settings');
   await page.getByLabel('Email address').fill(user.email);
   await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -478,7 +479,7 @@ test('publishes only selected entries as a revocable, anonymous read-only snapsh
   ).toEqual([]);
   expect(await page.evaluate(() => localStorage.getItem('mythos-codex.workspace.v1'))).toBe(browserArchive);
 
-  await page.goto('/#settings');
+  await openLocalArchive(page, '/#settings');
   await page.getByLabel('Email address').fill(user.email);
   await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();

@@ -1,3 +1,4 @@
+import { openLocalArchive } from './helpers';
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
@@ -6,7 +7,7 @@ const archiveKey = 'mythos-codex.workspace.v1';
 
 test.beforeEach(async ({ page }) => {
   page.on('dialog', (dialog) => dialog.accept());
-  await page.goto('/');
+  await openLocalArchive(page);
   await page.getByRole('button', { name: 'Worlds & Realms', exact: false }).first().click();
 });
 

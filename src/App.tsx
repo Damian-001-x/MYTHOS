@@ -17,8 +17,10 @@ import {
   Plus,
   Search,
   Settings,
+  ShieldCheck,
   Sparkles,
   UserRound,
+  WandSparkles,
   X,
   type LucideIcon,
 } from 'lucide-react';
@@ -42,6 +44,9 @@ import {
 } from './components/Pages';
 import { MythosMark } from './components/Visuals';
 import { cloudStatus } from './components/CloudSettings';
+import { AssistantPage } from './components/Assistant';
+import { AdminPage } from './components/Admin';
+import { useAdminAccess } from './hooks/useAdminAccess';
 import { useCloudArchive, type CloudArchive } from './hooks/useCloudArchive';
 import { removeDraft, type DraftCleanup, type RecoverableDraft } from './lib/drafts';
 import { makeEntriesCsv, makeStaticHtml } from './lib/exports';
@@ -81,6 +86,8 @@ const validPages: Page[] = [
   'timeline',
   'relationships',
   'collections',
+  'assistant',
+  'admin',
   'settings',
 ];
 const currentPage = (): Page => {
@@ -166,6 +173,7 @@ const navGroups: {
       { id: 'overview', label: 'Overview', icon: LayoutDashboard },
       { id: 'all', label: 'All Entries', icon: Archive },
       { id: 'collections', label: 'Collections', icon: BookOpen },
+      { id: 'assistant', label: 'Assistant', icon: WandSparkles },
     ],
   },
   {
@@ -205,6 +213,8 @@ const pageTitles: Record<Page, string> = {
   timeline: 'Timeline',
   relationships: 'Relationship Web',
   collections: 'Collections',
+  assistant: 'Assistant',
+  admin: 'Admin console',
   settings: 'Settings',
 };
 
@@ -213,6 +223,7 @@ function Sidebar({
   workspace,
   cloud,
   storageBlocked,
+  adminAllowed,
   onNavigate,
   onEditUniverse,
   open,
@@ -222,6 +233,7 @@ function Sidebar({
   workspace: Workspace;
   cloud: CloudArchive;
   storageBlocked: boolean;
+  adminAllowed: boolean;
   onNavigate: (page: Page) => void;
   onEditUniverse: () => void;
   open: boolean;
@@ -281,6 +293,16 @@ function Sidebar({
                     )}
                   </button>
                 ))}
+                {adminAllowed && group.label === 'WORKSPACE' && (
+                  <button
+                    className={`nav-item ${page === 'admin' ? 'active' : ''}`}
+                    aria-current={page === 'admin' ? 'page' : undefined}
+                    onClick={() => onNavigate('admin')}
+                  >
+                    <ShieldCheck size={17} strokeWidth={1.5} />
+                    <span>Admin console</span>
+                  </button>
+                )}
               </div>
             ))}
           </nav>
@@ -350,6 +372,7 @@ export default function App() {
   }, []);
   const storageBlocked = recovery !== null || storageConflict || !!storageError;
   const cloud = useCloudArchive(workspace, storageBlocked, replaceFromCloud);
+  const adminAccess = useAdminAccess(cloud.session);
 
   const notify = useCallback((message: string) => {
     setToast(message);
@@ -815,6 +838,7 @@ export default function App() {
         workspace={workspace}
         cloud={cloud}
         storageBlocked={storageBlocked}
+        adminAllowed={adminAccess.allowed}
         onNavigate={navigate}
         onEditUniverse={() => {
           setMobileNav(false);
@@ -907,6 +931,10 @@ export default function App() {
             <TimelinePage {...shared} />
           ) : page === 'relationships' ? (
             <RelationshipsPage {...shared} onConnect={(id) => setConnectId(id)} />
+          ) : page === 'assistant' ? (
+            <AssistantPage workspace={workspace} cloud={cloud} onOpen={openEntry} />
+          ) : page === 'admin' ? (
+            <AdminPage key={cloud.session?.user.id || 'signed-out'} cloud={cloud} access={adminAccess} />
           ) : page === 'settings' ? (
             <SettingsPage
               workspace={workspace}

@@ -1,10 +1,11 @@
+import { openLocalArchive } from './helpers';
 import { Buffer } from 'node:buffer';
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 
 test.beforeEach(async ({ page }) => {
   page.on('dialog', (dialog) => dialog.accept());
-  await page.goto('/');
+  await openLocalArchive(page);
 });
 
 test('explores the sample universe and searches across connections', async ({ page }) => {
@@ -131,7 +132,7 @@ test('keeps mobile navigation and layout usable', async ({ page }) => {
 test('does not overwrite another tab’s newer archive', async ({ page, context }) => {
   const other = await context.newPage();
   other.on('dialog', (dialog) => dialog.accept());
-  await other.goto('/');
+  await openLocalArchive(other);
   await other.getByRole('button', { name: 'New entry', exact: true }).first().click();
   await other
     .getByRole('dialog')

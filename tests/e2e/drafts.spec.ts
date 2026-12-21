@@ -1,3 +1,4 @@
+import { openLocalArchive } from './helpers';
 import { expect, test } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
@@ -6,7 +7,7 @@ const prefix = 'mythos-codex.editor-draft.v1.';
 
 test.beforeEach(async ({ page }) => {
   page.on('dialog', (dialog) => dialog.accept());
-  await page.goto('/');
+  await openLocalArchive(page);
   await expect.poll(() => page.evaluate((key) => !!localStorage.getItem(key), archiveKey)).toBe(true);
 });
 
@@ -107,7 +108,7 @@ test('warns when draft storage fails but still permits saving the archive', asyn
 test('does not overwrite a newer draft from another tab', async ({ page, context }) => {
   const other = await context.newPage();
   other.on('dialog', (dialog) => dialog.accept());
-  await other.goto('/');
+  await openLocalArchive(other);
   await page.getByRole('button', { name: 'New entry', exact: true }).first().click();
   await other.getByRole('button', { name: 'New entry', exact: true }).first().click();
   const first = page.getByRole('dialog');

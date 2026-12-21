@@ -63,6 +63,8 @@ export type Page =
   | 'timeline'
   | 'relationships'
   | 'collections'
+  | 'assistant'
+  | 'admin'
   | 'settings';
 export const pageType: Partial<Record<Page, EntryType>> = {
   characters: 'Character',
