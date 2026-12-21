@@ -109,7 +109,8 @@ This is a substantial foundation, **not a complete implementation of every later
 - `src/lib/archive.ts` — versioned archive model, validation, search, relationships, revisions and Markdown.
 - `src/lib/cloud.ts`, `src/hooks/useCloudArchive.ts` — optional authenticated cloud access and conflict-aware sync.
 - `src/components/` — archive views, editor, account controls, AI/admin workbenches, dialogs and responsive navigation.
-- `src/immersive.css` — the layered archive, welcome, assistant and administration visual system.
+- `src/lib/appearance.ts`, `src/components/AppearanceProvider.tsx` — validated, browser-local appearance preferences and recovery.
+- `src/immersive.css`, `src/appearance.css` — the layered visual system, palette overrides and configurable motion.
 - `api/assistant.js`, `server/assistant-providers.js` — authenticated model availability and consent-bound provider routing.
 - `supabase/migrations/` — isolated MYTHOS schema, RLS, validation and transactional functions.
 - `tests/database/`, `tests/e2e/` — isolated database and browser tests.
