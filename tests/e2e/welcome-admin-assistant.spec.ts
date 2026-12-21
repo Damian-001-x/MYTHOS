@@ -23,11 +23,14 @@ async function mockService(
     adminDelayMs?: number;
     assistantDelayMs?: number;
     assistantFailures?: number;
+    modelChangedOnce?: boolean;
     geminiConfigured?: boolean;
   } = {},
 ) {
   const requests: Array<{ path: string; body: unknown }> = [];
   let assistantFailures = options.assistantFailures ?? 0;
+  let modelChangedOnce = options.modelChangedOnce ?? false;
+  let primaryModel = 'gemini-test-primary';
   let expired = 2;
   let aiEnabled = true;
   let accountLimit = 10;
@@ -184,7 +187,7 @@ async function mockService(
               provider: 'gemini',
               configured: options.geminiConfigured !== false,
               enabled: providers.gemini,
-              model: options.geminiConfigured === false ? null : 'gemini-test-primary',
+              model: options.geminiConfigured === false ? null : primaryModel,
             },
             {
               id: 'gemini-alternate',
@@ -211,8 +214,19 @@ async function mockService(
         }),
       });
     }
-    const body = route.request().postDataJSON() as { profile: string };
+    const body = route.request().postDataJSON() as { profile: string; expectedModel: string };
     requests.push({ path: '/api/assistant', body });
+    if (modelChangedOnce) {
+      modelChangedOnce = false;
+      primaryModel = 'gemini-test-primary-updated';
+      return route.fulfill({
+        status: 409,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: 'The selected AI model changed. Review its updated configuration and consent again.',
+        }),
+      });
+    }
     if (options.assistantDelayMs)
       await new Promise((resolve) => setTimeout(resolve, options.assistantDelayMs));
     if (assistantFailures > 0) {
@@ -233,7 +247,7 @@ async function mockService(
         answer: 'A reviewable suggestion, not a canon edit.',
         remaining: 9,
         profile: body.profile,
-        model: 'test-model',
+        model: body.expectedModel,
       }),
     });
   });
@@ -530,7 +544,7 @@ test('defaults to Gemini and requires fresh consent when a different provider is
   await expect(page.getByRole('button', { name: 'Ask the assistant' })).toBeDisabled();
   await consent.check();
   await page.getByRole('button', { name: 'Ask the assistant' }).click();
-  await expect(page.getByLabel('Assistant suggestion')).toContainText('Model: test-model');
+  await expect(page.getByLabel('Assistant suggestion')).toContainText('Model: openai-test-model');
   expect(requests.find((item) => item.path === '/api/assistant')?.body).toMatchObject({
     profile: 'openai',
     consent: true,
@@ -853,6 +867,7 @@ test('reviews an explicitly requested unsaved draft without altering the editor 
     context: exactPreview,
     consent: true,
     profile: 'openai',
+    expectedModel: 'openai-test-model',
   });
   expect(String(sent.context).length).toBeLessThanOrEqual(6500);
   expect(await page.evaluate(() => localStorage.getItem('mythos-codex.workspace.v1'))).toBe(before);
@@ -990,6 +1005,34 @@ test('requires fresh consent after a failed attempt as well as after success', a
   await expect(assistant.getByLabel('Assistant suggestion')).toBeVisible();
   await expect(consent).not.toBeChecked();
   expect(requests.filter((item) => item.path === '/api/assistant')).toHaveLength(2);
+});
+
+test('refreshes a changed model and requires new consent before another submission', async ({ page }) => {
+  const requests = await mockService(page, false, { modelChangedOnce: true });
+  await page.goto('/#overview');
+  await signInFromLanding(page);
+  await page.locator('.topbar').getByRole('button', { name: 'Ask AI — open assistant' }).click();
+  const assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  await expect(assistant.getByText('Configured · gemini-test-primary', { exact: true })).toBeVisible();
+  await assistant.getByLabel('Your request').fill('Suggest a worldbuilding question.');
+  const consent = assistant.getByRole('checkbox', { name: /I agree to send/ });
+  const send = assistant.getByRole('button', { name: 'Ask the assistant' });
+  await consent.check();
+  await send.click();
+  await expect(assistant.getByRole('alert')).toContainText('selected AI model changed');
+  await expect(
+    assistant.getByText('Configured · gemini-test-primary-updated', { exact: true }),
+  ).toBeVisible();
+  await expect(consent).not.toBeChecked();
+  await expect(send).toBeDisabled();
+  expect(requests.filter((item) => item.path === '/api/assistant')).toHaveLength(1);
+  await consent.check();
+  await send.click();
+  await expect(assistant.getByLabel('Assistant suggestion')).toBeVisible();
+  expect(requests.filter((item) => item.path === '/api/assistant').map((item) => item.body)).toMatchObject([
+    { expectedModel: 'gemini-test-primary' },
+    { expectedModel: 'gemini-test-primary-updated' },
+  ]);
 });
 
 test('does not show an in-flight reply in a newly opened assistant after closing it', async ({ page }) => {
@@ -1218,7 +1261,13 @@ test('keeps recovery secrets out of an explicitly consented assistant request', 
   await assistant.getByRole('button', { name: 'Ask the assistant' }).click();
   await expect(assistant.getByLabel('Assistant suggestion')).toBeVisible();
   const body = requests.find((item) => item.path === '/api/assistant')?.body;
-  expect(body).toEqual({ question, context, consent: true, profile: 'gemini-primary' });
+  expect(body).toEqual({
+    question,
+    context,
+    consent: true,
+    profile: 'gemini-primary',
+    expectedModel: 'gemini-test-primary',
+  });
   expect(JSON.stringify(body)).not.toMatch(/recovery-password-never-for-ai|mock-refresh|mock\.header/);
   page.once('dialog', (dialog) => void dialog.accept());
   await assistant.getByRole('button', { name: 'Close dialog' }).click();
@@ -1262,7 +1311,13 @@ test('keeps a shared reader and its link private while offering an authenticated
   await assistant.getByRole('button', { name: 'Ask the assistant' }).click();
   await expect(assistant.getByLabel('Assistant suggestion')).toBeVisible();
   const body = requests.find((item) => item.path === '/api/assistant')?.body;
-  expect(body).toEqual({ question, context, consent: true, profile: 'gemini-primary' });
+  expect(body).toEqual({
+    question,
+    context,
+    consent: true,
+    profile: 'gemini-primary',
+    expectedModel: 'gemini-test-primary',
+  });
   expect(JSON.stringify(body)).not.toMatch(/Elowen|bbbbbbbb|mock\.header/);
   page.once('dialog', (dialog) => void dialog.accept());
   await assistant.getByRole('button', { name: 'Close dialog' }).click();

@@ -65,6 +65,7 @@ export const providerErrorMessages = Object.freeze(
   Object.values(providerFailures).map((item) => item.message),
 );
 export const workerErrorMessages = Object.freeze({
+  modelChanged: 'The selected AI model changed. Review its updated configuration and consent again.',
   configuration:
     'The AI worker is not configured correctly. Ask an administrator to check its server configuration.',
   account: 'The AI worker could not reach the account service. Please try again later.',

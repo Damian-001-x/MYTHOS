@@ -21,6 +21,7 @@ const requestBody = {
   context: 'Selected excerpt',
   consent: true,
   profile: 'gemini-primary',
+  expectedModel: 'gemini-example',
 };
 const mockReply = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -61,6 +62,8 @@ describe('Vault-backed AI worker', () => {
     for (const body of [
       { ...requestBody, consent: false },
       { ...requestBody, profile: '__proto__' },
+      { ...requestBody, expectedModel: undefined },
+      { ...requestBody, expectedModel: '../unsafe' },
       { ...requestBody, key: 'not-allowed' },
       { ...requestBody, context: 'x'.repeat(6501) },
       { ...requestBody, question: ' ' },
@@ -104,6 +107,16 @@ describe('Vault-backed AI worker', () => {
       .mockResolvedValueOnce(mockReply({ remaining: null }));
     expect((await handler(makeRequest())).status).toBe(503);
     expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('rejects a model change between the gateway and worker before claiming quota', async () => {
+    const response = await createHandler(env)(makeRequest({ ...requestBody, expectedModel: 'gemini-old' }));
+    expect(response.status).toBe(409);
+    expect((await response.json()).error).toMatch(/selected AI model changed/);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('mythos_claim_ai_request'))).toBe(
+      false,
+    );
   });
 
   it('distinguishes worker configuration, auth, database, and slot failures without exposing details', async () => {

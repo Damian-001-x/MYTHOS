@@ -11,11 +11,19 @@ export type AiProfileId = (typeof aiProfiles)[number]['id'];
 export type AiProvider = (typeof aiProfiles)[number]['provider'];
 
 // Match both API implementations, including JSON escaping and the UTF-8 body cap.
-export function assistantRequestFits(question: string, context: string, profile: AiProfileId): boolean {
-  if (question.length > 2000 || context.length > 6500) return false;
-  const body = JSON.stringify({ question, context, consent: true, profile });
+export function assistantRequestFits(
+  question: string,
+  context: string,
+  profile: AiProfileId,
+  expectedModel: string,
+): boolean {
+  if (question.length > 2000 || context.length > 6500 || !expectedModel || expectedModel.length > 100)
+    return false;
+  const body = JSON.stringify({ question, context, consent: true, profile, expectedModel });
   return new TextEncoder().encode(body).byteLength <= 40_000;
 }
+
+export class AssistantModelChanged extends Error {}
 
 const profileSchema = z.object({
   id: z.enum(['gemini-primary', 'gemini-alternate', 'openai', 'anthropic']),
@@ -62,7 +70,9 @@ async function readResponse(response: Response): Promise<Record<string, unknown>
   }
   const result = payload as Record<string, unknown>;
   if (!response.ok) {
-    throw new Error(typeof result.error === 'string' ? result.error : 'The assistant request failed.');
+    const message = typeof result.error === 'string' ? result.error : 'The assistant request failed.';
+    if (response.status === 409) throw new AssistantModelChanged(message);
+    throw new Error(message);
   }
   return result;
 }
@@ -89,9 +99,12 @@ export async function requestAssistant(
   context: string,
   expectedUserId: string,
   profile: AiProfileId,
+  expectedModel: string,
 ): Promise<{ answer: string; remaining: number | null; model: string }> {
-  if (!assistantRequestFits(question, context, profile)) {
-    throw new Error('This request is too large. Shorten your question or remove the selected context.');
+  if (!assistantRequestFits(question, context, profile, expectedModel)) {
+    throw new Error(
+      'This request is too large or the model is unavailable. Review the request and try again.',
+    );
   }
   const token = await accessToken(expectedUserId);
   let response: Response;
@@ -99,7 +112,7 @@ export async function requestAssistant(
     response = await fetch('/api/assistant', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ question, context, consent: true, profile }),
+      body: JSON.stringify({ question, context, consent: true, profile, expectedModel }),
     });
   } catch {
     throw new Error('Could not reach the AI assistant. Please try again later.');
@@ -110,9 +123,7 @@ export async function requestAssistant(
     !result.answer.trim() ||
     result.answer.length > 12_000 ||
     result.profile !== profile ||
-    typeof result.model !== 'string' ||
-    !result.model ||
-    result.model.length > 100
+    result.model !== expectedModel
   ) {
     throw new Error('The assistant returned an invalid response.');
   }

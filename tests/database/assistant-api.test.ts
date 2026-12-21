@@ -35,9 +35,15 @@ function request(overrides: Record<string, unknown> = {}) {
       context: 'Title: The private city',
       consent: true,
       profile: 'gemini-primary',
+      expectedModel: 'gemini-test-flash',
     },
     ...overrides,
   };
+}
+function requestFor(expectedModel: string) {
+  const value = request();
+  value.body.expectedModel = expectedModel;
+  return value;
 }
 const policy = {
   ai_enabled: true,
@@ -108,15 +114,25 @@ describe('multi-model AI server endpoint', () => {
     res = response();
     await handler(request({ headers: {} }), res);
     expect(res.code).toBe(401);
+    const valid = {
+      question: 'hello',
+      context: '',
+      consent: true,
+      profile: 'gemini-primary',
+      expectedModel: 'gemini-test-flash',
+    };
     for (const body of [
-      { question: 'hello', context: '', consent: false, profile: 'gemini-primary' },
+      { ...valid, consent: false },
       { question: 'hello', context: '', consent: true }, // older OpenAI-only client
-      { question: 'hello', context: '', consent: true, profile: '__proto__' },
-      { question: 'hello', context: '', consent: true, profile: 'https://evil.invalid' },
-      { question: 'hello', context: '', consent: true, profile: 'gemini-primary', wholeArchive: 'no' },
-      { question: 'x'.repeat(2001), context: '', consent: true, profile: 'gemini-primary' },
-      { question: 'hello', context: 'x'.repeat(6501), consent: true, profile: 'gemini-primary' },
-      { question: ' ', context: '', consent: true, profile: 'gemini-primary' },
+      { question: 'hello', context: '', consent: true, profile: 'gemini-primary' }, // no reviewed model
+      { ...valid, profile: '__proto__' },
+      { ...valid, profile: 'https://evil.invalid' },
+      { ...valid, expectedModel: '../unsafe' },
+      { ...valid, expectedModel: 'sk-secret' },
+      { ...valid, wholeArchive: 'no' },
+      { ...valid, question: 'x'.repeat(2001) },
+      { ...valid, context: 'x'.repeat(6501) },
+      { ...valid, question: ' ' },
     ]) {
       res = response();
       await handler(request({ body }), res);
@@ -187,6 +203,16 @@ describe('multi-model AI server endpoint', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('rejects a changed reviewed model before claiming quota or sending any content', async () => {
+    const res = response();
+    await handler(requestFor('gemini-previous-model'), res);
+    expect(res.code).toBe(409);
+    expect(res.body.error).toMatch(/selected AI model changed/);
+    expect(mocks.rpc).toHaveBeenCalledWith('mythos_ai_availability');
+    expect(mocks.rpc).not.toHaveBeenCalledWith('mythos_claim_ai_request_for_provider', expect.anything());
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('fails closed if the quota claim returns a malformed success', async () => {
     for (const remaining of [null, -1, 10, '9']) {
       mocks.rpc.mockImplementation(async (name: string) =>
@@ -227,6 +253,7 @@ describe('multi-model AI server endpoint', () => {
             context: 'Title: The private city',
             consent: true,
             profile,
+            expectedModel: model,
           },
         }),
         res,
@@ -292,7 +319,15 @@ describe('multi-model AI server endpoint', () => {
     ]);
     res = response();
     await handler(
-      request({ body: { question: 'hello', context: '', consent: true, profile: 'gemini-alternate' } }),
+      request({
+        body: {
+          question: 'hello',
+          context: '',
+          consent: true,
+          profile: 'gemini-alternate',
+          expectedModel: 'gemini-test-pro',
+        },
+      }),
       res,
     );
     expect(res.code).toBe(503);
@@ -309,7 +344,7 @@ describe('multi-model AI server endpoint', () => {
       }),
     } as Response);
     res = response();
-    await handler(request(), res);
+    await handler(requestFor('gemini-vault'), res);
     expect(res.code).toBe(200);
     expect(res.body).toMatchObject({ answer: 'A vaulted response', model: 'gemini-vault', remaining: 8 });
     expect(mocks.rpc).not.toHaveBeenCalledWith('mythos_claim_ai_request_for_provider', expect.anything());
@@ -333,7 +368,7 @@ describe('multi-model AI server endpoint', () => {
       error: null,
     });
     let res = response();
-    await handler(request(), res);
+    await handler(requestFor('gemini-vault'), res);
     expect(res.code).toBe(503);
     expect(fetch).not.toHaveBeenCalled();
     mocks.rpc.mockResolvedValue({ data: { ...policy, slots }, error: null });
@@ -343,7 +378,7 @@ describe('multi-model AI server endpoint', () => {
       json: async () => ({ error: 'secret provider detail' }),
     } as Response);
     res = response();
-    await handler(request(), res);
+    await handler(requestFor('gemini-vault'), res);
     expect(res.code).toBe(502);
     expect(res.body.error).toContain('worker could not complete');
     expect(fetch).toHaveBeenCalledTimes(1);
@@ -359,12 +394,13 @@ describe('multi-model AI server endpoint', () => {
       }),
     } as Response);
     res = response();
-    await handler(request(), res);
+    await handler(requestFor('gemini-vault'), res);
     expect(res.code).toBe(502);
     expect(JSON.stringify(res.body)).not.toContain('Unexpected model');
   });
 
   it.each([
+    [409, 'The selected AI model changed. Review its updated configuration and consent again.'],
     [422, 'The AI provider declined this request. Try rephrasing it.'],
     [
       429,
@@ -389,7 +425,7 @@ describe('multi-model AI server endpoint', () => {
       json: async () => ({ error: message }),
     } as Response);
     const res = response();
-    await handler(request(), res);
+    await handler(requestFor('gemini-vault'), res);
     expect(res.code).toBe(status);
     expect(res.body).toEqual({ error: message });
     expect(fetch).toHaveBeenCalledTimes(1);
@@ -442,7 +478,7 @@ describe('multi-model AI server endpoint', () => {
       throw new Error('Unexpected network request');
     });
     let res = response();
-    await handler(request(), res);
+    await handler(requestFor('gemini-3.5-flash'), res);
     expect(res.code).toBe(200);
     expect(res.body.answer).toBe('A safe test suggestion.');
     expect(res.body.model).toBe('gemini-3.5-flash');
@@ -452,7 +488,7 @@ describe('multi-model AI server endpoint', () => {
 
     failProvider = true;
     res = response();
-    await handler(request(), res);
+    await handler(requestFor('gemini-3.5-flash'), res);
     expect(res.code).toBe(429);
     expect(res.body.error).toMatch(/provider.*rate or usage limit/i);
     expect(JSON.stringify(res.body)).not.toMatch(
@@ -460,6 +496,40 @@ describe('multi-model AI server endpoint', () => {
     );
     expect(claims).toBe(2);
     expect(providerCalls).toBe(2);
+    expect(mocks.rpc).not.toHaveBeenCalledWith('mythos_claim_ai_request_for_provider', expect.anything());
+  });
+
+  it('propagates a Vault model change between the gateway and worker without a quota claim', async () => {
+    const slots = {
+      gemini: { has_key: true, model: 'gemini-old', alternate_model: null },
+      openai: { has_key: false, model: null, alternate_model: null },
+      anthropic: { has_key: false, model: null, alternate_model: null },
+    };
+    mocks.rpc.mockResolvedValue({ data: { ...policy, slots }, error: null });
+    const worker = createWorker({
+      url: 'https://example.supabase.co',
+      publicKey: 'sb_publishable_example',
+      serviceKey: 'sb_secret_worker_only',
+    });
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/functions/v1/mythos-ai')) return worker(new Request(url, init));
+      if (url.endsWith('/auth/v1/user')) return new Response(JSON.stringify({ id: 'user-id' }));
+      if (url.endsWith('/rpc/mythos_ai_availability')) {
+        return new Response(
+          JSON.stringify({
+            ...policy,
+            slots: { ...slots, gemini: { ...slots.gemini, model: 'gemini-new' } },
+          }),
+        );
+      }
+      throw new Error('Unexpected quota or provider call');
+    });
+    const res = response();
+    await handler(requestFor('gemini-old'), res);
+    expect(res.code).toBe(409);
+    expect(res.body.error).toMatch(/selected AI model changed/);
+    expect(fetch).toHaveBeenCalledTimes(3);
     expect(mocks.rpc).not.toHaveBeenCalledWith('mythos_claim_ai_request_for_provider', expect.anything());
   });
 
@@ -485,7 +555,7 @@ describe('multi-model AI server endpoint', () => {
       vi.stubEnv('GEMINI_MODEL', model);
       vi.mocked(fetch).mockClear();
       const res = response();
-      await handler(request(), res);
+      await handler(requestFor(model), res);
       expect(res.code).toBe(200);
       const payload = JSON.parse(vi.mocked(fetch).mock.calls[0][1]?.body as string);
       expect(payload.generationConfig).toEqual(generationConfig);

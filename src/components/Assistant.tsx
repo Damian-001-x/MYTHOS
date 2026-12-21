@@ -14,6 +14,7 @@ import {
 import type { CloudArchive } from '../hooks/useCloudArchive';
 import {
   aiProfiles,
+  AssistantModelChanged,
   assistantRequestFits,
   getAssistantAvailability,
   requestAssistant,
@@ -72,8 +73,10 @@ export function AssistantRequest({
   currentRequest.current = { context, sessionId, profile };
   const chosen = aiProfiles.find((option) => option.id === profile)!;
   const chosenStatus = availability?.profiles.find((option) => option.id === profile);
-  const canRequest = Boolean(availability?.ai_enabled && chosenStatus?.configured && chosenStatus.enabled);
-  const fitsRequest = assistantRequestFits(question, context, profile);
+  const canRequest = Boolean(
+    availability?.ai_enabled && chosenStatus?.configured && chosenStatus.enabled && chosenStatus.model,
+  );
+  const fitsRequest = assistantRequestFits(question, context, profile, chosenStatus?.model ?? '');
   // Derive consent from the exact request rather than relying on an effect to
   // clear a checkbox after the question, excerpt, provider, or account changes.
   const consent = Boolean(
@@ -143,6 +146,7 @@ export function AssistantRequest({
       !consent ||
       !question.trim() ||
       !sessionId ||
+      !chosenStatus?.model ||
       busy ||
       sending.current !== null ||
       !canRequest ||
@@ -163,7 +167,7 @@ export function AssistantRequest({
     setAnswer('');
     setCopyMessage('');
     try {
-      const result = await requestAssistant(question, context, sessionId, profile);
+      const result = await requestAssistant(question, context, sessionId, profile, chosenStatus.model);
       if (!isCurrent()) return;
       setAnswer(result.answer);
       setAnswerModel(result.model);
@@ -171,6 +175,9 @@ export function AssistantRequest({
     } catch (reason) {
       if (isCurrent()) {
         setFeedback(reason instanceof Error ? reason.message : 'The assistant could not respond.');
+        // Reload metadata only, never the prompt. A new model requires a new
+        // review and consent before the user can submit again.
+        if (reason instanceof AssistantModelChanged) setAvailabilityRetry((value) => value + 1);
       }
     } finally {
       if (sending.current === started) sending.current = null;
@@ -356,7 +363,7 @@ export function AssistantRequest({
         <span>I agree to send this request and the displayed context to {chosen.company}.</span>
       </label>
       {!cloud.session && <p className="assistant-note">{signInMessage}</p>}
-      {!fitsRequest && (
+      {chosenStatus?.model && !fitsRequest && (
         <p className="assistant-error" role="alert">
           This request is too large. Shorten your question or remove the selected context.
         </p>

@@ -91,7 +91,7 @@ async function requestVaultAssistant(origin, publicKey, token, body, expectedMod
   }
   if (!response.ok) {
     if (!edgeErrors.has(payload?.error)) return gatewayFailure();
-    const status = [401, 403, 422, 429, 502, 503, 504].includes(response.status) ? response.status : 502;
+    const status = [401, 403, 409, 422, 429, 502, 503, 504].includes(response.status) ? response.status : 502;
     return { status, payload: { error: payload.error } };
   }
   if (
@@ -133,7 +133,11 @@ export default async function handler(req, res) {
       body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('invalid');
       if (Buffer.byteLength(JSON.stringify(body), 'utf8') > MAX_BODY_BYTES) throw new Error('too large');
-      if (Object.keys(body).some((key) => !['question', 'context', 'consent', 'profile'].includes(key))) {
+      if (
+        Object.keys(body).some(
+          (key) => !['question', 'context', 'consent', 'profile', 'expectedModel'].includes(key),
+        )
+      ) {
         throw new Error('unexpected fields');
       }
       if (
@@ -143,13 +147,14 @@ export default async function handler(req, res) {
         body.question.length > 2000 ||
         typeof body.context !== 'string' ||
         body.context.length > 6500 ||
-        !isProfile(body.profile)
+        !isProfile(body.profile) ||
+        !validModel(null, body.expectedModel)
       ) {
         throw new Error('invalid fields');
       }
     } catch {
-      // An older client did not specify a provider. Never silently redirect its
-      // OpenAI-specific consent to Gemini: require a refresh and fresh consent.
+      // Older clients do not bind consent to the displayed model. Require a
+      // refresh rather than silently sending to a changed configuration.
       return reply(
         res,
         400,
@@ -202,6 +207,9 @@ export default async function handler(req, res) {
 
     const config = selectedConfiguration(body.profile, policy.slots);
     if (!config) return reply(res, 503, 'This AI model is not configured on the server yet.');
+    // A profile is an administrator-controlled alias, not a fixed model. Do
+    // not claim quota or send user content if the reviewed model has changed.
+    if (body.expectedModel !== config.model) return reply(res, 409, workerErrorMessages.modelChanged);
     if (config.source === 'vault') {
       // The worker repeats authentication, policy, and quota checks and never
       // returns the stored key. Never fall back if the selected worker fails.

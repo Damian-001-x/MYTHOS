@@ -60,14 +60,17 @@ function validBody(body) {
     body &&
     typeof body === 'object' &&
     !Array.isArray(body) &&
-    Object.keys(body).every((key) => ['question', 'context', 'consent', 'profile'].includes(key)) &&
+    Object.keys(body).every((key) =>
+      ['question', 'context', 'consent', 'profile', 'expectedModel'].includes(key),
+    ) &&
     body.consent === true &&
     typeof body.question === 'string' &&
     !!body.question.trim() &&
     body.question.length <= 2000 &&
     typeof body.context === 'string' &&
     body.context.length <= 6500 &&
-    isProfile(body.profile)
+    isProfile(body.profile) &&
+    validModel(null, body.expectedModel)
   );
 }
 
@@ -158,6 +161,9 @@ export function createHandler(rawEnvironment) {
       if (slot?.has_key !== true || !validModel(provider, expectedModel)) {
         return fail(503, 'This AI model is not configured on the server yet.');
       }
+      // Recheck independently of the Vercel endpoint: direct worker calls and
+      // changes between the endpoint's lookup and this one must fail closed.
+      if (body.expectedModel !== expectedModel) return fail(409, workerErrorMessages.modelChanged);
 
       // The database atomically enforces both per-account and global limits.
       const claim = await rpc(origin, publicKey, token, 'mythos_claim_ai_request_for_provider', {
