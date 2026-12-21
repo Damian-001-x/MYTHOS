@@ -391,7 +391,10 @@ export default function App() {
     anchorId: string;
     original: Relationship;
   } | null>(null);
-  const [collectionEditor, setCollectionEditor] = useState<{ collection?: Collection } | null>(null);
+  const [collectionEditor, setCollectionEditor] = useState<{
+    collection?: Collection;
+    scope: string;
+  } | null>(null);
   const [universeEditor, setUniverseEditor] = useState(false);
   const [pendingImport, setPendingImport] = useState<Workspace | null>(null);
   const [toast, setToast] = useState('');
@@ -790,7 +793,33 @@ export default function App() {
     return true;
   }
 
+  function openCollectionEditor(collection?: Collection) {
+    if (cloud.busy) {
+      notify('Wait for the current cloud operation to finish before editing a collection.');
+      return;
+    }
+    setCollectionEditor({ collection, scope: searchScope });
+  }
+
+  function collectionEditingError(): string | null {
+    if (!collectionEditor) return 'Choose a collection first.';
+    if (cloud.busy) return 'Wait for the current cloud operation to finish before saving.';
+    if (collectionEditor.scope !== searchScope)
+      return 'The archive or account changed while this editor was open. Close and reopen it.';
+    if (collectionEditor.collection) {
+      const current = workspace.collections.find((item) => item.id === collectionEditor.collection?.id);
+      if (!current || JSON.stringify(current) !== JSON.stringify(collectionEditor.collection))
+        return 'This collection changed while the editor was open. Close and reopen it.';
+    }
+    return null;
+  }
+
   function saveCollection(name: string, description: string, ids: string[]) {
+    const editError = collectionEditingError();
+    if (editError) return editError;
+    const entryIds = new Set(workspace.entries.map((entry) => entry.id));
+    if (new Set(ids).size !== ids.length || ids.some((id) => !entryIds.has(id)))
+      return 'The selected entries changed while the editor was open. Close and reopen it.';
     if (collectionEditor?.collection) {
       const id = collectionEditor.collection.id;
       // Preserve archived members that cannot be seen in the picker.
@@ -1076,8 +1105,8 @@ export default function App() {
             ) : page === 'collections' ? (
               <CollectionsPage
                 {...shared}
-                onCreateCollection={() => setCollectionEditor({})}
-                onEditCollection={(collection) => setCollectionEditor({ collection })}
+                onCreateCollection={() => openCollectionEditor()}
+                onEditCollection={openCollectionEditor}
               />
             ) : page === 'timeline' ? (
               <TimelinePage {...shared} />
@@ -1224,6 +1253,8 @@ export default function App() {
           onClose={() => setCollectionEditor(null)}
           onSave={saveCollection}
           onDelete={() => {
+            const editError = collectionEditingError();
+            if (editError) return editError;
             const collection = collectionEditor.collection;
             if (collection && window.confirm(`Delete “${collection.name}”? Its entries will be kept.`)) {
               setWorkspace((current) => ({
@@ -1233,6 +1264,7 @@ export default function App() {
               setCollectionEditor(null);
               notify('Collection deleted.');
             }
+            return null;
           }}
         />
       )}

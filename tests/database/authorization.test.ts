@@ -182,6 +182,41 @@ describe('isolated cloud archive SQL', () => {
     ]);
   });
 
+  it('retains reordered collection members, including archived entries, through current and legacy saves', async () => {
+    await actAs(owner);
+    const document = structuredClone(archive);
+    const archived = document.entries.find((entry) => entry.id === 'art-01');
+    if (!archived) throw new Error('Expected sample artifact');
+    archived.archivedAt = '2025-01-01T00:00:00.000Z';
+    const created = await save(null, null, document);
+    const reordered = structuredClone(document);
+    reordered.collections[0].entryIds = ['event-01', 'art-01', 'el-01'];
+    const updated = await save(created.id, created.revision, reordered);
+    await expect(save(created.id, created.revision, document)).rejects.toThrow(/VERSION_CONFLICT/);
+    const read = await db.query<{ result: { workspace: typeof archive } }>(
+      'select public.mythos_read_universe($1::uuid) as result',
+      [created.id],
+    );
+    expect(read.rows[0].result.workspace).toEqual(reordered);
+    const legacy = JSON.parse(JSON.stringify(reordered));
+    legacy.schemaVersion = 2;
+    delete legacy.savedViews;
+    legacy.universe.description = 'Edited by a legacy client';
+    const legacySave = await save(created.id, updated.revision, legacy);
+    const afterLegacy = await db.query<{ result: { workspace: typeof archive } }>(
+      'select public.mythos_read_universe($1::uuid) as result',
+      [created.id],
+    );
+    expect(afterLegacy.rows[0].result.workspace.collections).toEqual(reordered.collections);
+    expect(afterLegacy.rows[0].result.workspace.entries).toEqual(reordered.entries);
+    expect(afterLegacy.rows[0].result.workspace.relationships).toEqual(reordered.relationships);
+    expect(afterLegacy.rows[0].result.workspace.savedViews).toEqual(reordered.savedViews);
+    await db.query('select public.mythos_delete_universe($1::uuid, $2::bigint)', [
+      created.id,
+      legacySave.revision,
+    ]);
+  });
+
   it('round-trips entries, revisions, collections and links', async () => {
     await actAs(owner);
     const created = await save(null, null, archive);

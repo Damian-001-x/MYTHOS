@@ -203,6 +203,21 @@ try {
   expect(svg).not.toContain('<title>Elowen Veyr</title>');
   await graphControls.getByRole('button', { name: 'Show hidden entries' }).click();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.evaluate(() => {
+    window.location.hash = 'collections';
+  });
+  await page.getByRole('button', { name: 'Edit The Founding Legends' }).click();
+  const collectionEditor = page.getByRole('dialog', { name: 'Edit collection' });
+  const order = collectionEditor.getByLabel('Collection entry order');
+  await order.selectOption('event-01');
+  await collectionEditor.getByRole('button', { name: 'Move earlier' }).click();
+  await expect(collectionEditor.getByRole('status')).toContainText('position 2 of 3');
+  expect(
+    await order.locator('option').evaluateAll((options) => options.map((option) => option.value)),
+  ).toEqual(['el-01', 'event-01', 'art-01']);
+  page.once('dialog', (dialog) => dialog.accept());
+  await collectionEditor.getByRole('button', { name: 'Cancel' }).click();
+  await expect(collectionEditor).toHaveCount(0);
   expect(
     await page.evaluate(() => JSON.parse(localStorage.getItem('mythos-codex.workspace.v1') || 'null')),
   ).toEqual(archiveBefore);
@@ -273,7 +288,7 @@ try {
     await api.dispose();
   }
   console.log(
-    'Anonymous deployment smoke passed: welcome, navigation, dashboard, search, Markdown blocks and import preview, detail prompts, connection editing, graph controls and SVG, appearance, models, admin denial, and API guards.',
+    'Anonymous deployment smoke passed: welcome, navigation, dashboard, search, Markdown blocks and import preview, detail prompts, connection editing, collection ordering, graph controls and SVG, appearance, models, admin denial, and API guards.',
   );
 } finally {
   await browser.close();

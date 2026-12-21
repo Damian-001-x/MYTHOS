@@ -324,6 +324,114 @@ test('syncs a retargeted connection and preserves its identity after reconnectin
   expect(cloud.writes).toBe(2);
 });
 
+test('syncs a reordered collection once and retains the order after reconnecting', async ({ page }) => {
+  const cloud = await mockCloud(page);
+  page.on('dialog', (dialog) => dialog.accept());
+  await openLocalArchive(page, '/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  const original = structuredClone(cloud.remote!.workspace);
+  await page.getByRole('button', { name: 'Collections', exact: true }).click();
+  await page.getByRole('button', { name: 'Edit The Founding Legends' }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit collection' });
+  await editor.getByLabel('Collection entry order').selectOption('event-01');
+  await editor.getByRole('button', { name: 'Move earlier' }).click();
+  await editor.getByRole('button', { name: 'Move earlier' }).click();
+  await page.waitForTimeout(1700);
+  expect(cloud.writes).toBe(1);
+  expect(cloud.remote?.workspace).toEqual(original);
+  await editor.getByRole('button', { name: 'Save collection' }).click();
+  await expect.poll(() => cloud.remote?.revision).toBe(2);
+  expect(cloud.remote?.workspace.collections[0].entryIds).toEqual(['event-01', 'el-01', 'art-01']);
+  expect(cloud.remote?.workspace.entries).toEqual(original.entries);
+  expect(cloud.remote?.workspace.relationships).toEqual(original.relationships);
+  expect(cloud.remote?.workspace.collections.slice(1)).toEqual(original.collections.slice(1));
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.reload();
+  await page.getByRole('button', { name: 'Reconnect previous cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Collections', exact: true }).click();
+  await page
+    .getByRole('button', { name: /The Founding Legends/ })
+    .first()
+    .click();
+  await expect(page.locator('.entry-card-main').first()).toContainText('The Sundering of the Veil');
+  await page.waitForTimeout(1700);
+  expect(cloud.writes).toBe(2);
+});
+
+test('does not open a collection editor while a cloud archive is being replaced', async ({ page }) => {
+  const cloud = await mockCloud(page);
+  page.on('dialog', (dialog) => dialog.accept());
+  await openLocalArchive(page, '/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  const original = structuredClone(cloud.remote!.workspace);
+  const release = cloud.holdNextRead();
+  await page.getByRole('button', { name: 'Open cloud universe The Aetherian Chronicles' }).click();
+  await expect.poll(() => cloud.waitingForRead).toBe(true);
+  await page.evaluate(() => {
+    window.location.hash = 'collections';
+  });
+  await page.getByRole('button', { name: 'Edit The Founding Legends' }).click();
+  await expect(page.getByRole('dialog', { name: 'Edit collection' })).toHaveCount(0);
+  await expect(page.getByRole('status')).toContainText('Wait for the current cloud operation');
+  await page.getByRole('button', { name: 'New collection' }).click();
+  await expect(page.getByRole('dialog', { name: 'Create a collection' })).toHaveCount(0);
+  release();
+  await expect.poll(() => cloud.waitingForRead).toBe(false);
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Edit The Founding Legends' }).click();
+  await expect(page.getByRole('dialog', { name: 'Edit collection' })).toBeVisible();
+  expect(cloud.writes).toBe(1);
+  expect(cloud.remote?.workspace).toEqual(original);
+});
+
+test('refuses to save or delete a stale collection after an account change in another tab', async ({
+  page,
+}) => {
+  const cloud = await mockCloud(page);
+  page.on('dialog', (dialog) => dialog.accept());
+  await openLocalArchive(page, '/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  const original = structuredClone(cloud.remote!.workspace);
+  await page.getByRole('button', { name: 'Collections', exact: true }).click();
+  await page.getByRole('button', { name: 'Edit The Founding Legends' }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit collection' });
+  await editor.getByLabel('Collection entry order').selectOption('event-01');
+  await editor.getByRole('button', { name: 'Move earlier' }).click();
+  const second = await page.context().newPage();
+  try {
+    await mockCloud(second);
+    second.on('dialog', (dialog) => dialog.accept());
+    await second.goto('/#settings');
+    await second.locator('.app-shell').waitFor({ state: 'visible' });
+    await expect(second.getByRole('button', { name: 'Sign out' })).toBeVisible();
+    await second.getByRole('button', { name: 'Sign out' }).click();
+    await expect(page.locator('.sidebar-profile')).toContainText('Local workspace');
+    await editor.getByRole('button', { name: 'Save collection' }).click();
+    await expect(editor.getByRole('alert')).toContainText('archive or account changed');
+    await editor.getByRole('button', { name: 'Delete collection' }).click();
+    await expect(editor.getByRole('alert')).toContainText('archive or account changed');
+    expect(cloud.writes).toBe(1);
+    expect(cloud.remote?.workspace).toEqual(original);
+    const local = await page.evaluate(() => JSON.parse(localStorage.getItem('mythos-codex.workspace.v1')!));
+    expect(local.collections).toEqual(original.collections);
+  } finally {
+    await second.close();
+  }
+});
+
 test('queues a confirmed multi-file import as one cloud update and preserves it after reconnecting', async ({
   page,
 }) => {

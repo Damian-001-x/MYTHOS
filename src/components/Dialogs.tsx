@@ -1,6 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
   Bold,
   BookOpen,
   Check,
@@ -28,6 +30,7 @@ import { CompareWithCurrent, RevisionWorkbench } from './RevisionComparison';
 import { EntryActionMenu } from './EntryActionMenu';
 import { MarkdownNotes } from './MarkdownNotes';
 import { imageMimeFromHeader } from '../lib/images';
+import { moveCollectionEntry } from '../lib/collection-order';
 import { detailTemplateGroups, suggestDetails } from '../lib/detail-templates';
 import {
   draftKey,
@@ -1611,17 +1614,37 @@ export function CollectionEditor({
   collection?: Collection;
   onClose: () => void;
   onSave: (name: string, description: string, ids: string[]) => string | null;
-  onDelete: () => void;
+  onDelete: () => string | null;
 }) {
   const [name, setName] = useState(collection?.name ?? '');
   const [description, setDescription] = useState(collection?.description ?? '');
   const [selected, setSelected] = useState<string[]>(collection?.entryIds ?? []);
+  const [orderTarget, setOrderTarget] = useState(collection?.entryIds[0] ?? '');
+  const [orderMessage, setOrderMessage] = useState('');
   const [error, setError] = useState('');
+  const earlierRef = useRef<HTMLButtonElement>(null);
+  const laterRef = useRef<HTMLButtonElement>(null);
+  const orderHelpId = useId();
+  const selectedSet = new Set(selected);
+  const entriesById = new Map(entries.map((entry) => [entry.id, entry]));
+  const target = selectedSet.has(orderTarget) ? orderTarget : (selected[0] ?? '');
+  const position = selected.indexOf(target);
   const original = useRef(JSON.stringify({ name, description, selected }));
   const guardedClose = useGuardedClose(
     JSON.stringify({ name, description, selected }) !== original.current,
     onClose,
   );
+  function moveSelected(direction: -1 | 1) {
+    const nextPosition = position + direction;
+    if (!target || position < 0 || nextPosition < 0 || nextPosition >= selected.length) return;
+    setSelected((current) => moveCollectionEntry(current, target, direction));
+    setOrderMessage(
+      `${entriesById.get(target)?.title ?? 'Entry'} moved to position ${nextPosition + 1} of ${selected.length}.`,
+    );
+    // A newly disabled button cannot reliably retain keyboard focus.
+    if (nextPosition === 0) requestAnimationFrame(() => laterRef.current?.focus());
+    else if (nextPosition === selected.length - 1) requestAnimationFrame(() => earlierRef.current?.focus());
+  }
   return (
     <Modal
       title={collection ? 'Edit collection' : 'Create a collection'}
@@ -1664,21 +1687,22 @@ export function CollectionEditor({
           <span>
             Choose entries <small>{selected.length} selected</small>
           </span>
-          <div className="check-list">
+          <div className="check-list collection-picker">
             {entries
               .filter((entry) => !entry.archivedAt)
               .map((entry) => (
                 <label key={entry.id}>
                   <input
                     type="checkbox"
-                    checked={selected.includes(entry.id)}
-                    onChange={() =>
+                    checked={selectedSet.has(entry.id)}
+                    onChange={() => {
                       setSelected((current) =>
                         current.includes(entry.id)
                           ? current.filter((id) => id !== entry.id)
                           : [...current, entry.id],
-                      )
-                    }
+                      );
+                      setOrderMessage('');
+                    }}
                   />
                   <TypeIcon type={entry.type} size={15} />
                   <span>{entry.title}</span>
@@ -1690,6 +1714,61 @@ export function CollectionEditor({
             )}
           </div>
         </div>
+        {selected.length > 0 && (
+          <div className="collection-order">
+            <label className="field">
+              <span>Arrange selected entries</span>
+              <select
+                size={Math.min(Math.max(selected.length, 2), 8)}
+                aria-label="Collection entry order"
+                aria-describedby={orderHelpId}
+                value={target}
+                onChange={(event) => {
+                  setOrderTarget(event.currentTarget.value);
+                  setOrderMessage('');
+                }}
+              >
+                {selected.map((id) => {
+                  const entry = entriesById.get(id);
+                  return (
+                    <option key={id} value={id}>
+                      {entry
+                        ? `${entry.title} · ${displayType(entry)}${entry.archivedAt ? ' · Archived' : ''}`
+                        : 'Missing entry'}
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
+            <p id={orderHelpId} className="collection-order-help">
+              Choose an entry, then move it earlier or later. Archived members remain in the order but are
+              hidden in the collection until restored; restore one before removing it from the collection.
+            </p>
+            <div className="collection-order-actions">
+              <button
+                ref={earlierRef}
+                type="button"
+                className="button button-subtle"
+                disabled={position <= 0}
+                onClick={() => moveSelected(-1)}
+              >
+                <ArrowUp size={14} /> Move earlier
+              </button>
+              <button
+                ref={laterRef}
+                type="button"
+                className="button button-subtle"
+                disabled={position < 0 || position >= selected.length - 1}
+                onClick={() => moveSelected(1)}
+              >
+                <ArrowDown size={14} /> Move later
+              </button>
+            </div>
+            <p className="collection-order-message" role="status" aria-live="polite">
+              {orderMessage}
+            </p>
+          </div>
+        )}
         {error && (
           <p role="alert" className="form-error">
             {error}
@@ -1697,7 +1776,14 @@ export function CollectionEditor({
         )}
         <div className="modal-actions">
           {collection && (
-            <button type="button" className="text-button delete-collection" onClick={onDelete}>
+            <button
+              type="button"
+              className="text-button delete-collection"
+              onClick={() => {
+                const deleteError = onDelete();
+                if (deleteError) setError(deleteError);
+              }}
+            >
               Delete collection
             </button>
           )}
