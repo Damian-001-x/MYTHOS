@@ -156,8 +156,8 @@ export function ShareSettings({
           <p className="settings-description">
             Anyone with a link can read, copy, and redistribute the selected entries. Your universe name and
             each selected entry’s full notes, aliases, tags, structured details, dates and status are
-            included. Text may mention other entries. Unselected entries, revision history and connections are
-            not included.
+            included. Text may mention other entries. Unselected entries, revision history, connections and
+            saved views are not included.
           </p>
           <label className="field share-search">
             <span>Find entries to share</span>

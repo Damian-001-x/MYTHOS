@@ -53,6 +53,7 @@ import {
   createSampleWorkspace,
   makeMarkdown,
   restoreRevision,
+  savedViewSchema,
   snapshotEntry,
   STORAGE_KEY,
   updateEntry,
@@ -62,6 +63,7 @@ import {
   type Entry,
   type EntrySnapshot,
   type EntryType,
+  type SavedView,
   type Workspace,
 } from './lib/archive';
 
@@ -613,6 +615,46 @@ export default function App() {
     notify('Connection removed.');
   }
 
+  function saveArchiveView(view: SavedView): string | null {
+    if (!view.name.trim()) return 'Give this saved view a name.';
+    const parsed = savedViewSchema.safeParse(view);
+    if (!parsed.success) return 'Check the view name and filters before saving.';
+    const clean = parsed.data;
+    const exists = workspace.savedViews.some((item) => item.id === clean.id);
+    if (!exists && workspace.savedViews.length >= workspaceLimits.savedViews) {
+      return `This archive has reached its ${workspaceLimits.savedViews}-saved-view limit.`;
+    }
+    if (
+      workspace.savedViews.some(
+        (item) =>
+          item.id !== clean.id &&
+          item.page === clean.page &&
+          item.name.toLocaleLowerCase() === clean.name.toLocaleLowerCase(),
+      )
+    )
+      return 'A view with that name already exists on this page.';
+    setWorkspace((current) => ({
+      ...current,
+      savedViews: exists
+        ? current.savedViews.map((item) => (item.id === clean.id ? clean : item))
+        : [...current.savedViews, clean],
+    }));
+    notify(exists ? 'Saved view updated.' : 'View saved.');
+    return null;
+  }
+
+  function deleteArchiveView(id: string): boolean {
+    const view = workspace.savedViews.find((item) => item.id === id);
+    if (!view || !window.confirm(`Delete the saved view “${view.name}”? Your entries will be kept.`))
+      return false;
+    setWorkspace((current) => ({
+      ...current,
+      savedViews: current.savedViews.filter((item) => item.id !== id),
+    }));
+    notify('Saved view deleted.');
+    return true;
+  }
+
   function saveCollection(name: string, description: string, ids: string[]) {
     if (collectionEditor?.collection) {
       const id = collectionEditor.collection.id;
@@ -888,6 +930,8 @@ export default function App() {
               page={page}
               onAddLocationParent={addLocationParent}
               onRemoveLocationParent={removeConnection}
+              onSaveView={saveArchiveView}
+              onDeleteView={deleteArchiveView}
             />
           )}
         </main>

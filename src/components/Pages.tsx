@@ -31,6 +31,7 @@ import { CloudSettings } from './CloudSettings';
 import { ShareSettings } from './ShareSettings';
 import { DraftRecoverySettings } from './DraftRecoverySettings';
 import { LocationHierarchy } from './LocationHierarchy';
+import { SavedViews, type ViewSettings } from './SavedViews';
 import type { CloudArchive } from '../hooks/useCloudArchive';
 import type { RecoverableDraft } from '../lib/drafts';
 import {
@@ -38,9 +39,11 @@ import {
   entryTypes,
   formatRelative,
   searchEntries,
+  type ArchivePageId,
   type Collection,
   type Entry,
   type EntryType,
+  type SavedView,
   type Workspace,
   typeLabels,
   typeDescriptions,
@@ -293,16 +296,20 @@ export function ArchivePage({
   onExportCsv,
   onAddLocationParent,
   onRemoveLocationParent,
+  onSaveView,
+  onDeleteView,
 }: SharedProps & {
-  page: Page;
+  page: ArchivePageId;
   onAddLocationParent: (childId: string, parentId: string) => string | null;
   onRemoveLocationParent: (id: string) => void;
+  onSaveView: (view: SavedView) => string | null;
+  onDeleteView: (id: string) => boolean;
 }) {
   const [query, setQuery] = useState('');
-  const [status, setStatus] = useState('All statuses');
+  const [status, setStatus] = useState<SavedView['status']>('All statuses');
   const [tag, setTag] = useState('');
-  const [filterType, setFilterType] = useState('All types');
-  const [sort, setSort] = useState('Recently edited');
+  const [filterType, setFilterType] = useState<SavedView['filterType']>('All types');
+  const [sort, setSort] = useState<SavedView['sort']>('Recently edited');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [layout, setLayout] = useState<'grid' | 'list'>('grid');
   const [pageNumber, setPageNumber] = useState(1);
@@ -340,6 +347,7 @@ export function ArchivePage({
   const visibleResults = results.slice((safePage - 1) * 24, safePage * 24);
   const hasFilters =
     !!query || status !== 'All statuses' || !!tag || filterType !== 'All types' || favoritesOnly;
+  const viewSettings: ViewSettings = { page, query, status, tag, filterType, sort, favoritesOnly, layout };
   return (
     <>
       <div className="page-heading">
@@ -371,6 +379,7 @@ export function ArchivePage({
           <input
             aria-label={`Search ${title}`}
             placeholder="Search this archive..."
+            maxLength={500}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
@@ -385,7 +394,7 @@ export function ArchivePage({
             <select
               aria-label="Filter by entry type"
               value={filterType}
-              onChange={(event) => setFilterType(event.target.value)}
+              onChange={(event) => setFilterType(event.target.value as SavedView['filterType'])}
             >
               <option>All types</option>
               {entryTypes.map((value) => (
@@ -395,6 +404,7 @@ export function ArchivePage({
           )}
           <select aria-label="Filter by tag" value={tag} onChange={(event) => setTag(event.target.value)}>
             <option value="">All tags</option>
+            {tag && !tags.includes(tag) && <option value={tag}>{tag} (not used by active entries)</option>}
             {tags.map((value) => (
               <option key={value}>{value}</option>
             ))}
@@ -402,7 +412,7 @@ export function ArchivePage({
           <select
             aria-label="Filter by canon status"
             value={status}
-            onChange={(event) => setStatus(event.target.value)}
+            onChange={(event) => setStatus(event.target.value as SavedView['status'])}
           >
             <option>All statuses</option>
             <option>Canon</option>
@@ -412,7 +422,11 @@ export function ArchivePage({
             <option>Deprecated</option>
             <option>Alternate</option>
           </select>
-          <select aria-label="Sort entries" value={sort} onChange={(event) => setSort(event.target.value)}>
+          <select
+            aria-label="Sort entries"
+            value={sort}
+            onChange={(event) => setSort(event.target.value as SavedView['sort'])}
+          >
             <option>Recently edited</option>
             <option>Newest created</option>
             <option>Name A–Z</option>
@@ -444,6 +458,22 @@ export function ArchivePage({
           </div>
         </div>
       </div>
+      <SavedViews
+        views={workspace.savedViews.filter((view) => view.page === page)}
+        current={viewSettings}
+        onApply={(view) => {
+          setQuery(view.query);
+          setStatus(view.status);
+          setTag(view.tag);
+          setFilterType(view.filterType);
+          setSort(view.sort);
+          setFavoritesOnly(view.favoritesOnly);
+          setLayout(view.layout);
+          setPageNumber(1);
+        }}
+        onSave={onSaveView}
+        onDelete={onDeleteView}
+      />
       <div className="archive-caption">
         <span role="status">
           {results.length} {results.length === 1 ? 'ENTRY' : 'ENTRIES'}{' '}

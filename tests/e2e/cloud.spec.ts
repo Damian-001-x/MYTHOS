@@ -141,9 +141,15 @@ async function mockCloud(page: Page) {
         await gate;
         waitingForRead = false;
       }
-      return remote && remote.ownerId === actingUser.id
-        ? json(remote)
-        : json({ code: '42501', message: 'Universe not found or access denied' }, 403);
+      if (!remote || remote.ownerId !== actingUser.id)
+        return json({ code: '42501', message: 'Universe not found or access denied' }, 403);
+      // The real RPC returns the legacy shape while no views exist, so older
+      // clients can still read those archives during a rolling upgrade.
+      const { savedViews, ...legacyWorkspace } = remote.workspace;
+      return json({
+        ...remote,
+        workspace: savedViews.length ? remote.workspace : { ...legacyWorkspace, schemaVersion: 2 },
+      });
     }
     if (path === '/rest/v1/rpc/mythos_delete_universe') {
       const body = route.request().postDataJSON() as { p_id: string; p_expected_revision: number };
@@ -310,6 +316,52 @@ test('reconnects safely after reload and asks before uploading offline edits', a
   expect(cloud.remote?.workspace.entries.find((entry) => entry.title === 'Elowen Veyr')?.summary).toBe(
     'An offline edit after reload.',
   );
+});
+
+test('syncs saved views, reconnects cleanly, and preserves both sides of a revision conflict', async ({
+  page,
+}) => {
+  const cloud = await mockCloud(page);
+  page.on('dialog', (dialog) => dialog.accept());
+  await page.goto('/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'All Entries', exact: true }).click();
+  await page.getByLabel('Search All entries').fill('Elowen');
+  let views = page.getByRole('region', { name: 'Saved views' });
+  await views.getByRole('button', { name: 'Save current view' }).click();
+  await views.getByRole('textbox', { name: 'Name for saved view' }).fill('Cloud cast');
+  await views.getByRole('button', { name: 'Save view', exact: true }).click();
+  await expect.poll(() => cloud.remote?.revision).toBe(2);
+  expect(cloud.remote?.workspace.savedViews).toMatchObject([{ name: 'Cloud cast', query: 'Elowen' }]);
+
+  await page.reload();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Reconnect previous cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  await page.waitForTimeout(1700);
+  expect(cloud.writes).toBe(2);
+  await page.getByRole('button', { name: 'All Entries', exact: true }).click();
+  views = page.getByRole('region', { name: 'Saved views' });
+  await views
+    .getByRole('combobox', { name: 'Saved view for this page' })
+    .selectOption({ label: 'Cloud cast' });
+  await expect(page.getByLabel('Search All entries')).toHaveValue('Elowen');
+
+  cloud.changeRemotely();
+  await page.getByLabel('Search All entries').fill('Kael');
+  await views.getByRole('button', { name: 'Update view' }).click();
+  await expect(page.getByRole('alert')).toContainText('newer cloud version');
+  expect(cloud.remote?.workspace.savedViews[0].query).toBe('Elowen');
+  expect(cloud.remote?.workspace.universe.name).toBe('A newer cloud universe');
+  await expect
+    .poll(() =>
+      page.evaluate(() => JSON.parse(localStorage.getItem('mythos-codex.workspace.v1')!).savedViews[0].query),
+    )
+    .toBe('Kael');
 });
 
 test('does not reconnect divergent local edits over a newer cloud version', async ({ page }) => {

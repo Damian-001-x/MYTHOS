@@ -205,7 +205,7 @@ export function useCloudArchive(
     if (!userId || busy || saving) return;
     if (
       !window.confirm(
-        'Upload this entire browser archive, including images and revision history, as a new private cloud universe?',
+        'Upload this entire browser archive, including saved views, images and revision history, as a new private cloud universe?',
       )
     )
       return;

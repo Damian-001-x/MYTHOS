@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSampleWorkspace, snapshotEntry, updateEntry } from '../../src/lib/archive';
+import { createSampleWorkspace, snapshotEntry, updateEntry, workspaceSchema } from '../../src/lib/archive';
 
 const owner = '11111111-1111-4111-8111-111111111111';
 const other = '22222222-2222-4222-8222-222222222222';
-const migration = [
+const priorMigration = [
   '20261220151936_mythos_schema',
   '20261220152004_mythos_validation',
   '20261220152025_mythos_sync',
@@ -14,10 +14,30 @@ const migration = [
 ]
   .map((name) => readFileSync(new URL(`../../supabase/migrations/${name}.sql`, import.meta.url), 'utf8'))
   .join('\n');
+const savedViewsMigration = readFileSync(
+  new URL('../../supabase/migrations/20261221023314_mythos_saved_views.sql', import.meta.url),
+  'utf8',
+);
 let db: PGlite;
 let cloudId: string;
 let revision: number;
+let existingId: string;
+let legacyArchive: Record<string, unknown>;
 const archive = createSampleWorkspace();
+archive.savedViews = [
+  {
+    id: 'private-view',
+    name: 'My private view',
+    page: 'all',
+    query: 'PRIVATE_SEARCH_MARKER',
+    filterType: 'Character',
+    status: 'Canon',
+    tag: 'Starbound',
+    favoritesOnly: true,
+    sort: 'Name A–Z',
+    layout: 'list',
+  },
+];
 archive.relationships.push({
   id: 'location-parent',
   sourceId: 'world-02',
@@ -55,10 +75,48 @@ describe('isolated cloud archive SQL', () => {
       grant execute on function auth.uid() to authenticated, anon;
       insert into auth.users(id) values ('${owner}'), ('${other}');
     `);
-    await db.exec(migration);
+    await db.exec(priorMigration);
+    // Seed a real schema-2 universe before applying the new migration.
+    legacyArchive = JSON.parse(JSON.stringify(archive));
+    legacyArchive.schemaVersion = 2;
+    delete legacyArchive.savedViews;
+    await actAs(owner);
+    existingId = (await save(null, null, legacyArchive)).id;
+    await db.exec('reset role');
+    await db.exec(savedViewsMigration);
   }, 30000);
   afterAll(async () => {
     await db?.close();
+  });
+
+  it('upgrades an existing cloud universe without changing its revision or older clients losing views', async () => {
+    await actAs(owner);
+    const original = await db.query<{ result: { workspace: unknown; revision: number } }>(
+      'select public.mythos_read_universe($1::uuid) as result',
+      [existingId],
+    );
+    expect(original.rows[0].result.revision).toBe(1);
+    expect(original.rows[0].result.workspace).toEqual(legacyArchive);
+    const upgraded = workspaceSchema.parse(original.rows[0].result.workspace);
+    expect(upgraded.savedViews).toEqual([]);
+    upgraded.savedViews = archive.savedViews;
+    const newClient = await save(existingId, 1, upgraded);
+    expect(newClient.revision).toBe(2);
+    await expect(save(existingId, 1, legacyArchive)).rejects.toThrow(/VERSION_CONFLICT/);
+    // An old client holding the current revision can save known fields, but its
+    // schema-2 payload must not replace the views it cannot see.
+    const oldClient = await save(existingId, 2, legacyArchive);
+    const read = await db.query<{ result: { workspace: typeof archive; revision: number } }>(
+      'select public.mythos_read_universe($1::uuid) as result',
+      [existingId],
+    );
+    expect(read.rows[0].result.revision).toBe(oldClient.revision);
+    expect(read.rows[0].result.workspace.schemaVersion).toBe(3);
+    expect(read.rows[0].result.workspace.savedViews).toEqual(archive.savedViews);
+    await db.query('select public.mythos_delete_universe($1::uuid, $2::bigint)', [
+      existingId,
+      oldClient.revision,
+    ]);
   });
 
   it('round-trips entries, revisions, collections and links', async () => {
@@ -81,12 +139,17 @@ describe('isolated cloud archive SQL', () => {
     expect(list.rows).toHaveLength(0);
     const entries = await db.query('select id from public.mythos_entries');
     expect(entries.rows).toHaveLength(0);
+    const views = await db.query('select id from public.mythos_saved_views');
+    expect(views.rows).toHaveLength(0);
     await expect(db.query('select public.mythos_read_universe($1::uuid)', [cloudId])).rejects.toThrow(
       /access denied/,
     );
     await expect(save(cloudId, revision, archive)).rejects.toThrow(/access denied/);
     await expect(
       db.query("update public.mythos_universes set name = 'stolen' where id = $1::uuid", [cloudId]),
+    ).rejects.toThrow(/permission denied/);
+    await expect(
+      db.query('delete from public.mythos_saved_views where universe_id = $1::uuid', [cloudId]),
     ).rejects.toThrow(/permission denied/);
   });
 
@@ -103,6 +166,105 @@ describe('isolated cloud archive SQL', () => {
     );
     expect(read.rows[0].result.workspace.universe.name).toBe('New name');
     revision = saved.revision;
+  });
+
+  it('preserves views on legacy writes and removes them only when explicitly supplied', async () => {
+    await actAs(owner);
+    const legacy = JSON.parse(JSON.stringify(archive));
+    legacy.schemaVersion = 2;
+    legacy.universe.name = 'New name';
+    delete legacy.savedViews;
+    // A client that read before the view was created cannot overwrite the newer revision.
+    await expect(save(cloudId, revision - 1, legacy)).rejects.toThrow(/VERSION_CONFLICT/);
+    // Even an unexpected schema-2 payload with an empty array must not erase views.
+    await expect(save(cloudId, revision, { ...legacy, savedViews: [] })).rejects.toThrow(
+      /Invalid saved views/,
+    );
+    const updated = await save(cloudId, revision, legacy);
+    revision = updated.revision;
+    let read = await db.query<{ result: { workspace: typeof archive; revision: number } }>(
+      'select public.mythos_read_universe($1::uuid) as result',
+      [cloudId],
+    );
+    expect(read.rows[0].result.workspace.schemaVersion).toBe(3);
+    expect(read.rows[0].result.workspace.savedViews).toEqual(archive.savedViews);
+
+    const empty = { ...archive, universe: { ...archive.universe, name: 'New name' }, savedViews: [] };
+    const cleared = await save(cloudId, revision, empty);
+    revision = cleared.revision;
+    read = await db.query<{ result: { workspace: typeof archive; revision: number } }>(
+      'select public.mythos_read_universe($1::uuid) as result',
+      [cloudId],
+    );
+    // A schema-2 reader can still open universes with no saved views, while
+    // the current client normalizes the response to a complete version 3.
+    expect(read.rows[0].result.workspace.schemaVersion).toBe(2);
+    expect(read.rows[0].result.workspace).not.toHaveProperty('savedViews');
+    expect(workspaceSchema.parse(read.rows[0].result.workspace).savedViews).toEqual([]);
+    const restored = await save(cloudId, revision, {
+      ...archive,
+      universe: { ...archive.universe, name: 'New name' },
+    });
+    revision = restored.revision;
+  });
+
+  it('rejects invalid saved views without altering the archive or its revision', async () => {
+    await actAs(owner);
+    const missing = JSON.parse(JSON.stringify(archive));
+    delete missing.savedViews;
+    await expect(save(cloudId, revision, missing)).rejects.toThrow(/Invalid saved views/);
+    const duplicate = structuredClone(archive);
+    duplicate.savedViews.push({ ...duplicate.savedViews[0] });
+    await expect(save(cloudId, revision, duplicate)).rejects.toThrow(/Invalid saved views/);
+    const invalid = structuredClone(archive);
+    invalid.savedViews[0].layout = 'unsafe' as 'grid';
+    await expect(save(cloudId, revision, invalid)).rejects.toThrow(/Invalid saved views/);
+    const read = await db.query<{ result: { workspace: typeof archive; revision: number } }>(
+      'select public.mythos_read_universe($1::uuid) as result',
+      [cloudId],
+    );
+    expect(read.rows[0].result.revision).toBe(revision);
+    expect(read.rows[0].result.workspace.savedViews).toEqual(archive.savedViews);
+  });
+
+  it('matches browser limits for Unicode saved-view fields and rejects unknown fields', async () => {
+    await actAs(owner);
+    const invalidViews = [
+      { ...archive.savedViews[0], id: '😀'.repeat(101) },
+      { ...archive.savedViews[0], name: '😀'.repeat(41) },
+      { ...archive.savedViews[0], name: '\u00a0' },
+      { ...archive.savedViews[0], name: ' padded ' },
+      { ...archive.savedViews[0], query: '😀'.repeat(251) },
+      { ...archive.savedViews[0], tag: '😀'.repeat(21) },
+      { ...archive.savedViews[0], page: 'worlds' }, // type filter is only available on All entries
+      { ...archive.savedViews[0], unexpected: 'do not silently drop this' },
+    ];
+    for (const view of invalidViews) {
+      await expect(save(cloudId, revision, { ...archive, savedViews: [view] })).rejects.toThrow(
+        /Invalid saved views/,
+      );
+    }
+    const valid = structuredClone(archive);
+    valid.savedViews = [
+      {
+        ...archive.savedViews[0],
+        id: '😀'.repeat(100),
+        name: '😀'.repeat(40),
+        query: '😀'.repeat(250),
+        tag: '😀'.repeat(20),
+      },
+    ];
+    expect(workspaceSchema.safeParse(valid).success).toBe(true);
+    const created = await save(null, null, valid);
+    const read = await db.query<{ result: { workspace: unknown } }>(
+      'select public.mythos_read_universe($1::uuid) as result',
+      [created.id],
+    );
+    expect(workspaceSchema.parse(read.rows[0].result.workspace).savedViews).toEqual(valid.savedViews);
+    await db.query('select public.mythos_delete_universe($1::uuid, $2::bigint)', [
+      created.id,
+      created.revision,
+    ]);
   });
 
   it('rejects malformed and broken archives atomically', async () => {
@@ -172,7 +334,9 @@ describe('isolated cloud archive SQL', () => {
     expect(snapshot.entries[0]).not.toHaveProperty('revisions');
     expect(snapshot.entries[0]).not.toHaveProperty('favorite');
     expect(JSON.stringify(snapshot)).not.toContain(notChosen.title);
+    expect(JSON.stringify(snapshot)).not.toContain('PRIVATE_SEARCH_MARKER');
     await expect(db.query('select * from public.mythos_shares')).rejects.toThrow(/permission denied/);
+    await expect(db.query('select * from public.mythos_saved_views')).rejects.toThrow(/permission denied/);
     await expect(db.query('select public.mythos_list_shares($1::uuid)', [cloudId])).rejects.toThrow(
       /permission denied/,
     );
@@ -212,6 +376,11 @@ describe('isolated cloud archive SQL', () => {
     await db.exec('reset role');
     const remaining = await db.query('select id from public.mythos_shares where id = $1::uuid', [token]);
     expect(remaining.rows).toHaveLength(0);
+    const remainingViews = await db.query(
+      'select id from public.mythos_saved_views where universe_id = $1::uuid',
+      [cloudId],
+    );
+    expect(remainingViews.rows).toHaveLength(0);
     // Recreate the universe for the subsequent guarded-deletion checks.
     await actAs(owner);
     const restored = await save(null, null, archive);

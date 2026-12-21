@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import {
   addRelationship,
   createSampleWorkspace,
@@ -65,6 +66,7 @@ describe('archive model', () => {
   it('upgrades version-one archives without losing content and rejects future versions', () => {
     const old = JSON.parse(JSON.stringify(createSampleWorkspace()));
     old.schemaVersion = 1;
+    delete old.savedViews;
     for (const entry of old.entries) {
       for (const key of [
         'customType',
@@ -78,11 +80,57 @@ describe('archive model', () => {
         delete entry[key];
     }
     const upgraded = workspaceSchema.parse(old);
-    expect(upgraded.schemaVersion).toBe(2);
+    expect(upgraded.schemaVersion).toBe(3);
+    expect(upgraded.savedViews).toEqual([]);
     expect(upgraded.entries[0].title).toBe(old.entries[0].title);
     expect(upgraded.entries[0].aliases).toEqual([]);
     expect(upgraded.entries[0].datePrecision).toBe('Unspecified');
+    expect(workspaceSchema.parse({ ...old, schemaVersion: 2 }).savedViews).toEqual([]);
     expect(workspaceSchema.safeParse({ ...old, schemaVersion: 3 }).success).toBe(false);
+    expect(workspaceSchema.safeParse({ ...old, schemaVersion: 4 }).success).toBe(false);
+  });
+  it('validates saved views in complete version-three backups', () => {
+    const workspace = createSampleWorkspace();
+    workspace.savedViews = [
+      {
+        id: 'view-1',
+        name: 'Starbound people',
+        page: 'all',
+        query: 'star',
+        filterType: 'Character',
+        status: 'Canon',
+        tag: 'Starbound',
+        favoritesOnly: true,
+        sort: 'Name A–Z',
+        layout: 'list',
+      },
+    ];
+    const restored = workspaceSchema.parse(JSON.parse(JSON.stringify(workspace)));
+    expect(restored.savedViews).toEqual(workspace.savedViews);
+    // A v2 reader strips unknown properties, so it must reject v3 instead.
+    const legacyVersionCheck = z.object({ schemaVersion: z.literal(2) });
+    expect(legacyVersionCheck.safeParse(restored).success).toBe(false);
+    expect(legacyVersionCheck.parse({ ...restored, schemaVersion: 2 })).not.toHaveProperty('savedViews');
+    expect(workspaceSchema.parse({ ...workspace, schemaVersion: 2 }).savedViews).toEqual(
+      workspace.savedViews,
+    );
+    const duplicate = structuredClone(workspace);
+    duplicate.savedViews.push({ ...duplicate.savedViews[0] });
+    expect(workspaceSchema.safeParse(duplicate).success).toBe(false);
+    const invalid = structuredClone(workspace);
+    invalid.savedViews[0].query = 'x'.repeat(501);
+    expect(workspaceSchema.safeParse(invalid).success).toBe(false);
+    const impossibleFilter = structuredClone(workspace);
+    impossibleFilter.savedViews[0].page = 'worlds';
+    expect(workspaceSchema.safeParse(impossibleFilter).success).toBe(false);
+    const unknownField = { ...workspace.savedViews[0], futureSetting: true };
+    expect(workspaceSchema.safeParse({ ...workspace, savedViews: [unknownField] }).success).toBe(false);
+    const tooMany = structuredClone(workspace);
+    tooMany.savedViews = Array.from({ length: workspaceLimits.savedViews + 1 }, (_, index) => ({
+      ...workspace.savedViews[0],
+      id: `view-${index}`,
+    }));
+    expect(workspaceSchema.safeParse(tooMany).success).toBe(false);
   });
   it('searches and exports aliases and structured fields', () => {
     const workspace = createSampleWorkspace();

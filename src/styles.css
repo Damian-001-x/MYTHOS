@@ -3825,3 +3825,44 @@ select,
     justify-self: start;
   }
 }
+
+.saved-views {
+  margin-top: 12px;
+  padding: 14px 16px;
+  border: 1px solid #383231;
+  border-radius: 5px;
+  background: #1a191c;
+}
+.saved-views-heading h2 {
+  font: 600 19px var(--serif);
+  color: #e7d8c0;
+}
+.saved-views-heading p,
+.saved-view-status {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.saved-view-controls,
+.saved-view-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+  margin-top: 12px;
+}
+.saved-view-controls .field,
+.saved-view-name .field {
+  flex: 1 1 210px;
+  max-width: 340px;
+}
+.saved-view-status {
+  margin-top: 9px;
+}
+@media (max-width: 520px) {
+  .saved-view-controls .field,
+  .saved-view-name .field {
+    flex-basis: 100%;
+    max-width: none;
+  }
+}

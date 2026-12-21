@@ -1498,7 +1498,7 @@ export function ImportDialog({
             <strong>{workspace.universe.name}</strong>
             <span>
               {workspace.entries.length} entries · {workspace.relationships.length} connections ·{' '}
-              {workspace.collections.length} collections
+              {workspace.collections.length} collections · {workspace.savedViews.length} saved views
             </span>
           </div>
         </div>

@@ -22,11 +22,24 @@ export const canonStatuses = [
   'Deprecated',
   'Alternate',
 ] as const;
+export const archivePages = [
+  'all',
+  'characters',
+  'worlds',
+  'factions',
+  'abilities',
+  'artifacts',
+  'lore',
+  'species',
+  'custom',
+] as const;
+export const archiveSorts = ['Recently edited', 'Newest created', 'Name A–Z'] as const;
 export const workspaceLimits = {
   entries: 5000,
   relationships: 20000,
   collections: 1000,
   revisions: 40,
+  savedViews: 100,
 } as const;
 
 const safeImageSchema = z
@@ -89,9 +102,27 @@ const collectionSchema = z.object({
   entryIds: z.array(z.string().min(1).max(200)).max(workspaceLimits.entries),
 });
 
-const workspaceV2Schema = z
+export const savedViewSchema = z
+  .strictObject({
+    id: z.string().min(1).max(200),
+    name: z.string().trim().min(1).max(80),
+    page: z.enum(archivePages),
+    query: z.string().max(500),
+    filterType: z.union([z.literal('All types'), z.enum(entryTypes)]),
+    status: z.union([z.literal('All statuses'), z.enum(canonStatuses)]),
+    tag: z.string().max(40),
+    favoritesOnly: z.boolean(),
+    sort: z.enum(archiveSorts),
+    layout: z.enum(['grid', 'list']),
+  })
+  .refine((view) => view.page === 'all' || view.filterType === 'All types', {
+    path: ['filterType'],
+    message: 'Type filters are only available on All entries.',
+  });
+
+const workspaceV3Schema = z
   .object({
-    schemaVersion: z.literal(2),
+    schemaVersion: z.literal(3),
     universe: z.object({
       name: z.string().trim().min(1).max(120),
       description: z.string().max(500),
@@ -100,6 +131,7 @@ const workspaceV2Schema = z
     entries: z.array(entrySchema).max(workspaceLimits.entries),
     relationships: z.array(relationshipSchema).max(workspaceLimits.relationships),
     collections: z.array(collectionSchema).max(workspaceLimits.collections),
+    savedViews: z.array(savedViewSchema).max(workspaceLimits.savedViews),
   })
   .superRefine((data, context) => {
     const ids = new Set(data.entries.map((entry) => entry.id));
@@ -141,17 +173,23 @@ const workspaceV2Schema = z
       }
       collectionIds.add(collection.id);
     }
+    const viewIds = new Set(data.savedViews.map((view) => view.id));
+    if (viewIds.size !== data.savedViews.length) {
+      context.addIssue({ code: z.ZodIssueCode.custom, message: 'Saved view IDs must be unique.' });
+    }
   });
 
-// Version 1 archives are upgraded before validation; older clients reject version 2 rather than
-// silently discarding structured fields introduced in this release.
+// Upgrade older archives on read. Version 3 makes clients predating saved views
+// reject new backups rather than silently dropping the views on their next save.
 export const workspaceSchema = z.preprocess((value) => {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     const archive = value as Record<string, unknown>;
-    if (archive.schemaVersion === 1) return { ...archive, schemaVersion: 2 };
+    if (archive.schemaVersion === 1 || archive.schemaVersion === 2) {
+      return { ...archive, schemaVersion: 3, savedViews: 'savedViews' in archive ? archive.savedViews : [] };
+    }
   }
   return value;
-}, workspaceV2Schema);
+}, workspaceV3Schema);
 
 export type EntryType = (typeof entryTypes)[number];
 export type CanonStatus = (typeof canonStatuses)[number];
@@ -159,6 +197,8 @@ export type EntrySnapshot = z.infer<typeof snapshotSchema>;
 export type Entry = z.infer<typeof entrySchema>;
 export type Relationship = z.infer<typeof relationshipSchema>;
 export type Collection = z.infer<typeof collectionSchema>;
+export type SavedView = z.infer<typeof savedViewSchema>;
+export type ArchivePageId = (typeof archivePages)[number];
 export type Workspace = z.infer<typeof workspaceSchema>;
 
 export const typeLabels: Record<EntryType, string> = {
@@ -492,7 +532,7 @@ export function createSampleWorkspace(): Workspace {
     ...extra,
   });
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     universe: {
       name: 'The Aetherian Chronicles',
       description: 'A world of forgotten kingdoms, ancient magic, and stories waiting to be told.',
@@ -646,12 +686,13 @@ export function createSampleWorkspace(): Workspace {
         entryIds: ['world-01', 'world-02'],
       },
     ],
+    savedViews: [],
   };
 }
 
 export function createBlankWorkspace(name: string): Workspace {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     universe: {
       name: name.trim() || 'My Universe',
       description: 'Every world begins with a story.',
@@ -660,5 +701,6 @@ export function createBlankWorkspace(name: string): Workspace {
     entries: [],
     relationships: [],
     collections: [],
+    savedViews: [],
   };
 }
