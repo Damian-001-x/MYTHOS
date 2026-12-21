@@ -33,7 +33,13 @@ import { DraftRecoverySettings } from './DraftRecoverySettings';
 import { AppearanceStudio } from './AppearanceStudio';
 import { LocationHierarchy } from './LocationHierarchy';
 import { SavedViews, type ViewSettings } from './SavedViews';
+import { MarkdownBatchImport } from './MarkdownBatchImport';
 import { searchArchiveQuery } from '../lib/advanced-search';
+import type {
+  MarkdownDuplicatePolicy,
+  MarkdownImportItem,
+  MarkdownImportResult,
+} from '../lib/markdown-import';
 import { graphNodeLabel, graphNodeSymbol, makeGraphSvg } from '../lib/graph-image';
 import type { CloudArchive } from '../hooks/useCloudArchive';
 import type { RecoverableDraft } from '../lib/drafts';
@@ -1629,6 +1635,8 @@ export function SettingsPage({
   onExportZip,
   onImport,
   onImportMarkdown,
+  importScope,
+  onImportMarkdownBatch,
   onRestore,
   onRecoverDraft,
   onStartFresh,
@@ -1643,6 +1651,12 @@ export function SettingsPage({
   onExportZip: () => void;
   onImport: (event: ChangeEvent<HTMLInputElement>) => void;
   onImportMarkdown: (event: ChangeEvent<HTMLInputElement>) => void;
+  importScope: string;
+  onImportMarkdownBatch: (
+    base: Workspace,
+    items: MarkdownImportItem[],
+    policy: MarkdownDuplicatePolicy,
+  ) => MarkdownImportResult;
   onRestore: (id: string) => void;
   onRecoverDraft: (draft: RecoverableDraft) => void;
   onStartFresh: () => void;
@@ -1727,6 +1741,13 @@ export function SettingsPage({
                 ref={markdownRef}
                 onChange={onImportMarkdown}
               />
+              <MarkdownBatchImport
+                key={importScope}
+                workspace={workspace}
+                storageBlocked={storageBlocked}
+                cloudBusy={cloud.busy}
+                onCommit={onImportMarkdownBatch}
+              />
               <button className="button button-subtle" onClick={() => fileRef.current?.click()}>
                 <Upload size={15} /> Restore backup
               </button>
@@ -1740,6 +1761,11 @@ export function SettingsPage({
                 onChange={onImport}
               />
             </div>
+            <p className="settings-description markdown-import-help">
+              Import one file into the entry editor, or preview up to 50 files at once (200 KB per file, 2 MB
+              total). Multi-file import adds entries; it does not restore a backup or overwrite existing
+              entries.
+            </p>
           </section>
           <section className="settings-card">
             <div className="settings-title">

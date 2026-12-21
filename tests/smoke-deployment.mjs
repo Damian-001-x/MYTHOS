@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { Buffer } from 'node:buffer';
 import { chromium, expect, request } from '@playwright/test';
 
 // This is intentionally anonymous and read-only: it creates no account, sends
@@ -209,6 +210,18 @@ try {
     window.location.hash = 'settings';
   });
   await expect(page.getByRole('heading', { name: 'Archive settings' })).toBeVisible();
+  await page.getByLabel('Choose multiple Markdown files').setInputFiles([
+    { name: 'smoke.md', mimeType: 'text/markdown', buffer: Buffer.from('# Smoke preview\nLocal notes') },
+    { name: 'duplicate.md', mimeType: 'text/markdown', buffer: Buffer.from('# Elowen Veyr\nDuplicate') },
+  ]);
+  const importPreview = page.getByRole('dialog', { name: 'Preview Markdown import' });
+  await expect(importPreview).toContainText('1 ready · 1 duplicate skipped');
+  await expect(importPreview.getByLabel('Entry name for file 1')).toHaveValue('Smoke preview');
+  expect(await importPreview.evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth)).toBe(true);
+  await importPreview.getByRole('button', { name: 'Cancel' }).click();
+  expect(
+    await page.evaluate(() => JSON.parse(localStorage.getItem('mythos-codex.workspace.v1') || 'null')),
+  ).toEqual(archiveBefore);
   await page.getByRole('button', { name: /Parchment/ }).click();
   await expect(page.locator('html')).toHaveAttribute('data-appearance-scheme', 'light');
   await page.reload();
@@ -260,7 +273,7 @@ try {
     await api.dispose();
   }
   console.log(
-    'Anonymous deployment smoke passed: welcome, navigation, dashboard, search, Markdown blocks, detail prompts, connection editing, graph controls and SVG, appearance, models, admin denial, and API guards.',
+    'Anonymous deployment smoke passed: welcome, navigation, dashboard, search, Markdown blocks and import preview, detail prompts, connection editing, graph controls and SVG, appearance, models, admin denial, and API guards.',
   );
 } finally {
   await browser.close();

@@ -1237,3 +1237,121 @@
   font-size: 12px;
   font-weight: 600;
 }
+
+.markdown-import-help {
+  margin-bottom: 0;
+}
+.markdown-import-feedback {
+  flex-basis: 100%;
+}
+.markdown-import-policy {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0 0 16px;
+  padding: 12px;
+  border: 1px solid var(--appearance-line-strong);
+  border-radius: 7px;
+  color: var(--appearance-text);
+  font-size: 12px;
+}
+.markdown-import-policy legend {
+  padding: 0 5px;
+  font-weight: 700;
+}
+.markdown-import-policy p {
+  margin: 0;
+  line-height: 1.5;
+}
+.markdown-import-policy label,
+.markdown-import-include {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.markdown-import-policy input,
+.markdown-import-include input {
+  flex: 0 0 auto;
+  margin-top: 3px;
+  accent-color: var(--appearance-accent);
+}
+.markdown-import-bulk-type {
+  max-width: 290px;
+  margin: 0 0 15px;
+}
+.markdown-import-count {
+  margin: 12px 0;
+  color: var(--appearance-text);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+.markdown-import-list {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.markdown-import-item {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--appearance-line);
+  border-radius: 7px;
+  background: var(--appearance-raised);
+  color: var(--appearance-text);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.markdown-import-item small {
+  font-size: 11px;
+}
+.markdown-import-item p {
+  margin: 6px 0;
+}
+.markdown-import-row-status.is-invalid,
+.markdown-import-failed p {
+  font-weight: 700;
+}
+.markdown-import-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 10px;
+  margin: 10px 0;
+}
+.markdown-import-fields .field > span,
+.markdown-import-bulk-type > span {
+  color: var(--appearance-text);
+  font-size: 11px;
+}
+.markdown-import-item details {
+  margin-top: 8px;
+}
+.markdown-import-item summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+.markdown-import-item pre {
+  max-height: 220px;
+  overflow: auto;
+  margin: 9px 0 0;
+  padding: 10px;
+  border: 1px solid var(--appearance-line);
+  border-radius: 5px;
+  color: var(--appearance-text);
+  font: 12px/1.5 monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 540px) {
+  .markdown-import-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .markdown-import .modal-actions {
+    flex-wrap: wrap;
+  }
+}

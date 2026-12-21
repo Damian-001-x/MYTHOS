@@ -56,6 +56,13 @@ import { makeEntriesCsv, makeStaticHtml } from './lib/exports';
 import { isLocationParentType, LOCATION_PARENT_TYPE, validateLocationParent } from './lib/locations';
 import { editRelationship } from './lib/relationship-edit';
 import {
+  applyMarkdownImport,
+  readMarkdownDocument,
+  type MarkdownDuplicatePolicy,
+  type MarkdownImportItem,
+  type MarkdownImportResult,
+} from './lib/markdown-import';
+import {
   addRelationship,
   createBlankWorkspace,
   createId,
@@ -407,6 +414,8 @@ export default function App() {
   const adminAccess = useAdminAccess(cloud.session);
   const searchScope = `${draftScope}:${cloud.session?.user.id ?? 'local'}`;
   const visibleRecentSearches = recentSearches.scope === searchScope ? recentSearches.terms : [];
+  const archiveIdentity = useRef({ workspace, scope: searchScope, cloudBusy: cloud.busy, page });
+  archiveIdentity.current = { workspace, scope: searchScope, cloudBusy: cloud.busy, page };
 
   // Recent searches exist only in memory. Never carry them across a universe or
   // account change, even if a search dialog happens to be open at the time.
@@ -845,23 +854,51 @@ export default function App() {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
-    if (file.size > 200_000) {
-      notify('Markdown files must be 200 KB or smaller.');
+    const base = workspace;
+    const scope = searchScope;
+    const result = await readMarkdownDocument(file);
+    if (
+      archiveIdentity.current.workspace !== base ||
+      archiveIdentity.current.scope !== scope ||
+      archiveIdentity.current.cloudBusy ||
+      archiveIdentity.current.page !== 'settings' ||
+      document.querySelector('dialog[open]')
+    ) {
+      notify('The archive changed or another dialog opened. Select the Markdown file again.');
       return;
     }
-    try {
-      const text = (await file.text()).replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
-      const heading = /^\s*#\s+([^\n]+)(?:\n|$)/.exec(text);
-      const title = (heading?.[1] ?? file.name.replace(/\.(md|markdown)$/i, '')).trim();
-      const body = heading ? text.slice(heading[0].length).trimStart() : text;
-      if (!title || title.length > 120 || body.length > 50000) {
-        notify('Use a title of 1–120 characters and Markdown notes of at most 50,000 characters.');
-        return;
-      }
-      setEditor({ type: 'Lore', draft: { title, body } });
-    } catch {
-      notify('Could not read that Markdown file.');
+    if (!result.ok) {
+      notify(result.message);
+      return;
     }
+    const { title, body } = result.document;
+    if (!title || title.length > 120) {
+      notify('Use a title of 1–120 characters.');
+      return;
+    }
+    setEditor({ type: 'Lore', draft: { title, body } });
+  }
+  function importMarkdownBatch(
+    base: Workspace,
+    items: MarkdownImportItem[],
+    policy: MarkdownDuplicatePolicy,
+  ): MarkdownImportResult {
+    if (base !== workspace || cloud.busy)
+      return { ok: false, message: 'The archive changed or is being opened. Select the files again.' };
+    if (storageBlocked)
+      return { ok: false, message: 'Browser storage needs attention. Nothing was imported.' };
+    try {
+      if (localStorage.getItem(STORAGE_KEY) !== lastStored.current)
+        return {
+          ok: false,
+          message: 'Browser storage changed in another tab. Nothing was imported; reload first.',
+        };
+    } catch {
+      return { ok: false, message: 'Browser storage is unavailable. Nothing was imported.' };
+    }
+    const result = applyMarkdownImport(workspace, items, policy);
+    if (result.ok) setWorkspace(result.workspace);
+    return result;
   }
   async function importBackup(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -1062,6 +1099,8 @@ export default function App() {
                 onExportZip={exportZip}
                 onImport={importBackup}
                 onImportMarkdown={importMarkdown}
+                importScope={searchScope}
+                onImportMarkdownBatch={importMarkdownBatch}
                 onRestore={archiveEntry}
                 onRecoverDraft={(recovered) => setEditor({ type: recovered.value.form.type, recovered })}
                 onStartFresh={startFresh}

@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSampleWorkspace, snapshotEntry, updateEntry, workspaceSchema } from '../../src/lib/archive';
 import { detailTemplateGroups, suggestDetails } from '../../src/lib/detail-templates';
 import { editRelationship } from '../../src/lib/relationship-edit';
+import { applyMarkdownImport } from '../../src/lib/markdown-import';
 
 const owner = '11111111-1111-4111-8111-111111111111';
 const other = '22222222-2222-4222-8222-222222222222';
@@ -118,6 +119,66 @@ describe('isolated cloud archive SQL', () => {
     await db.query('select public.mythos_delete_universe($1::uuid, $2::bigint)', [
       existingId,
       oldClient.revision,
+    ]);
+  });
+
+  it('round-trips a batch import through current and legacy cloud saves without dropping existing data', async () => {
+    await actAs(owner);
+    const created = await save(null, null, archive);
+    const items = [
+      {
+        index: 0,
+        fileName: 'scribe.md',
+        title: 'The Moonlit Scribe',
+        body: '    Indented lore ✨\nA second line.',
+        selected: true,
+        type: 'Character' as const,
+        customType: '',
+      },
+      {
+        index: 1,
+        fileName: 'ledger.md',
+        title: 'The Ledger',
+        body: 'A custom record.',
+        selected: true,
+        type: 'Custom' as const,
+        customType: 'Chronicle',
+      },
+    ];
+    let next = 0;
+    const imported = applyMarkdownImport(
+      archive,
+      items,
+      'skip',
+      '2025-03-01T00:00:00.000Z',
+      () => `import-${++next}`,
+    );
+    if (!imported.ok) throw new Error(imported.message);
+    const updated = await save(created.id, created.revision, imported.workspace);
+    await expect(save(created.id, created.revision, archive)).rejects.toThrow(/VERSION_CONFLICT/);
+    const read = await db.query<{ result: { workspace: typeof archive } }>(
+      'select public.mythos_read_universe($1::uuid) as result',
+      [created.id],
+    );
+    expect(read.rows[0].result.workspace).toEqual(imported.workspace);
+    expect(read.rows[0].result.workspace.entries.slice(2)).toEqual(archive.entries);
+    const legacy = JSON.parse(JSON.stringify(imported.workspace));
+    legacy.schemaVersion = 2;
+    delete legacy.savedViews;
+    legacy.universe.description = 'A legacy edit';
+    const legacySave = await save(created.id, updated.revision, legacy);
+    const afterLegacy = await db.query<{ result: { workspace: typeof archive } }>(
+      'select public.mythos_read_universe($1::uuid) as result',
+      [created.id],
+    );
+    expect(afterLegacy.rows[0].result.workspace.entries.slice(0, 2)).toEqual(
+      imported.workspace.entries.slice(0, 2),
+    );
+    expect(afterLegacy.rows[0].result.workspace.savedViews).toEqual(archive.savedViews);
+    expect(afterLegacy.rows[0].result.workspace.relationships).toEqual(archive.relationships);
+    await db.query('select public.mythos_delete_universe($1::uuid, $2::bigint)', [
+      created.id,
+      legacySave.revision,
     ]);
   });
 

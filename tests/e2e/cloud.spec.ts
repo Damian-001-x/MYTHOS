@@ -1,4 +1,5 @@
 import { openLocalArchive } from './helpers';
+import { Buffer } from 'node:buffer';
 import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { snapshotEntry, type Workspace } from '../../src/lib/archive';
@@ -321,6 +322,124 @@ test('syncs a retargeted connection and preserves its identity after reconnectin
   await page.locator('.entry-card-main').filter({ hasText: 'Elowen Veyr' }).click();
   await expect(page.getByRole('dialog').getByText('protects', { exact: true })).toBeVisible();
   expect(cloud.writes).toBe(2);
+});
+
+test('queues a confirmed multi-file import as one cloud update and preserves it after reconnecting', async ({
+  page,
+}) => {
+  const cloud = await mockCloud(page);
+  page.on('dialog', (dialog) => dialog.accept());
+  await openLocalArchive(page, '/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  const original = structuredClone(cloud.remote!.workspace);
+  const inputs = [
+    { name: 'one.md', mimeType: 'text/markdown', buffer: Buffer.from('# Cloud Scribe\nFirst notes') },
+    { name: 'two.md', mimeType: 'text/markdown', buffer: Buffer.from('# Cloud Ledger\nSecond notes') },
+  ];
+  await page.getByLabel('Choose multiple Markdown files').setInputFiles(inputs);
+  let preview = page.getByRole('dialog', { name: 'Preview Markdown import' });
+  await preview.getByRole('button', { name: 'Cancel' }).click();
+  await page.waitForTimeout(1700);
+  expect(cloud.writes).toBe(1);
+  expect(cloud.remote!.workspace).toEqual(original);
+
+  await page.getByLabel('Choose multiple Markdown files').setInputFiles(inputs);
+  preview = page.getByRole('dialog', { name: 'Preview Markdown import' });
+  await preview.getByLabel('Entry type for file 1').selectOption('Character');
+  await preview.getByRole('button', { name: 'Import 2 entries' }).click();
+  await expect(page.getByRole('dialog', { name: 'Markdown import report' })).toContainText('2 added');
+  await expect.poll(() => cloud.remote?.revision).toBe(2);
+  expect(cloud.remote?.workspace.entries.slice(0, 2)).toMatchObject([
+    { title: 'Cloud Scribe', type: 'Character', body: 'First notes', status: 'Draft' },
+    { title: 'Cloud Ledger', type: 'Lore', body: 'Second notes', status: 'Draft' },
+  ]);
+  expect(cloud.remote?.workspace.entries.slice(2)).toEqual(original.entries);
+  expect(cloud.remote?.workspace.relationships).toEqual(original.relationships);
+  expect(cloud.remote?.workspace.collections).toEqual(original.collections);
+  await page
+    .getByRole('dialog', { name: 'Markdown import report' })
+    .getByRole('button', { name: 'Done' })
+    .click();
+  await page.reload();
+  await page.getByRole('button', { name: 'Reconnect previous cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  await page.waitForTimeout(1700);
+  expect(cloud.writes).toBe(2);
+  const local = await page.evaluate(() => JSON.parse(localStorage.getItem('mythos-codex.workspace.v1')!));
+  expect(local.entries.slice(0, 2).map((entry: { title: string }) => entry.title)).toEqual([
+    'Cloud Scribe',
+    'Cloud Ledger',
+  ]);
+});
+
+test('does not upload a batch when its local persistence fails', async ({ page }) => {
+  const cloud = await mockCloud(page);
+  page.on('dialog', (dialog) => dialog.accept());
+  await openLocalArchive(page, '/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  await page.evaluate(() => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'mythos-codex.workspace.v1' && value.includes('Cloud quota import'))
+        throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
+      return original.call(this, key, value);
+    };
+  });
+  await page
+    .getByLabel('Choose multiple Markdown files')
+    .setInputFiles([
+      { name: 'quota.md', mimeType: 'text/markdown', buffer: Buffer.from('# Cloud quota import\nText') },
+    ]);
+  await page
+    .getByRole('dialog', { name: 'Preview Markdown import' })
+    .getByRole('button', { name: 'Import 1 entry' })
+    .click();
+  await page
+    .getByRole('dialog', { name: 'Markdown import report' })
+    .getByRole('button', { name: 'Done' })
+    .click();
+  await expect(page.getByRole('alert')).toContainText('only in memory');
+  await page.waitForTimeout(1800);
+  expect(cloud.writes).toBe(1);
+  expect(JSON.stringify(cloud.remote?.workspace)).not.toContain('Cloud quota import');
+});
+
+test('does not import while a different cloud archive is being opened', async ({ page }) => {
+  const cloud = await mockCloud(page);
+  page.on('dialog', (dialog) => dialog.accept());
+  await openLocalArchive(page, '/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  const release = cloud.holdNextRead();
+  await page.getByRole('button', { name: 'Open cloud universe The Aetherian Chronicles' }).click();
+  await expect.poll(() => cloud.waitingForRead).toBe(true);
+  await page
+    .getByLabel('Choose multiple Markdown files')
+    .setInputFiles([
+      { name: 'pending.md', mimeType: 'text/markdown', buffer: Buffer.from('# Pending cloud import\nText') },
+    ]);
+  const preview = page.getByRole('dialog', { name: 'Preview Markdown import' });
+  await expect(preview.getByRole('alert')).toContainText('Wait for the account or cloud operation');
+  await expect(preview.getByRole('button', { name: 'Import 1 entry' })).toBeDisabled();
+  release();
+  await expect(preview).toHaveCount(0);
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  expect(cloud.writes).toBe(1);
+  expect(JSON.stringify(cloud.remote?.workspace)).not.toContain('Pending cloud import');
+  expect(await page.evaluate(() => localStorage.getItem('mythos-codex.workspace.v1'))).not.toContain(
+    'Pending cloud import',
+  );
 });
 
 test('reconnects safely after reload and asks before uploading offline edits', async ({ page }) => {
