@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSampleWorkspace, snapshotEntry, updateEntry, workspaceSchema } from '../../src/lib/archive';
+import { detailTemplateGroups, suggestDetails } from '../../src/lib/detail-templates';
 
 const owner = '11111111-1111-4111-8111-111111111111';
 const other = '22222222-2222-4222-8222-222222222222';
@@ -131,6 +132,36 @@ describe('isolated cloud archive SQL', () => {
     );
     expect(read.rows[0].result.workspace).toEqual(archive);
     expect(read.rows[0].result.revision).toBe(1);
+  });
+
+  it('round-trips optional detail prompts through current and legacy cloud saves', async () => {
+    await actAs(owner);
+    const document = structuredClone(archive);
+    const additions = suggestDetails(document.entries[0].fields, detailTemplateGroups.Character[0].labels);
+    if (additions.status !== 'added') throw new Error('Expected identity details to fit');
+    document.entries[0].fields = additions.fields;
+    document.entries[0].fields[0].value = 'A private title';
+    const created = await save(null, null, document);
+    const read = await db.query<{ result: { workspace: typeof archive } }>(
+      'select public.mythos_read_universe($1::uuid) as result',
+      [created.id],
+    );
+    expect(read.rows[0].result.workspace.entries[0].fields).toEqual(document.entries[0].fields);
+    const legacy = JSON.parse(JSON.stringify(document));
+    legacy.schemaVersion = 2;
+    delete legacy.savedViews;
+    legacy.entries[0].summary = 'Edited by an older client';
+    const updated = await save(created.id, created.revision, legacy);
+    const afterLegacySave = await db.query<{ result: { workspace: typeof archive } }>(
+      'select public.mythos_read_universe($1::uuid) as result',
+      [created.id],
+    );
+    expect(afterLegacySave.rows[0].result.workspace.entries[0].fields).toEqual(document.entries[0].fields);
+    expect(afterLegacySave.rows[0].result.workspace.savedViews).toEqual(document.savedViews);
+    await db.query('select public.mythos_delete_universe($1::uuid, $2::bigint)', [
+      created.id,
+      updated.revision,
+    ]);
   });
 
   it('enforces owner isolation and prevents direct writes', async () => {

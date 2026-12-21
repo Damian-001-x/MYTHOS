@@ -119,6 +119,14 @@ try {
   await expect(
     editor.getByRole('region', { name: 'Notes preview' }).getByRole('cell', { name: 'Keeper' }),
   ).toBeVisible();
+  await editor.getByText('Structured details').click();
+  const identity = editor.locator('.detail-template-group').filter({ hasText: 'Identity' });
+  await identity.locator('summary').click();
+  await identity.getByRole('button', { name: 'Add: Titles' }).click();
+  await editor.getByLabel('Detail 1 value').fill('Temporary local smoke title');
+  await identity.getByRole('button', { name: 'Add Identity details' }).click();
+  await expect(editor.locator('.structured-field-row')).toHaveCount(10);
+  await expect(editor.getByLabel('Detail 1 value')).toHaveValue('Temporary local smoke title');
   page.once('dialog', (dialog) => dialog.accept());
   await editor.getByRole('button', { name: 'Close dialog' }).click();
   await expect(editor).toHaveCount(0);
@@ -203,7 +211,7 @@ try {
     await api.dispose();
   }
   console.log(
-    'Anonymous deployment smoke passed: welcome, navigation, dashboard, search, Markdown preview, appearance, models, admin denial, and API guards.',
+    'Anonymous deployment smoke passed: welcome, navigation, dashboard, search, Markdown preview, detail prompts, appearance, models, admin denial, and API guards.',
   );
 } finally {
   await browser.close();

@@ -34,6 +34,7 @@ export const archivePages = [
   'custom',
 ] as const;
 export const archiveSorts = ['Recently edited', 'Newest created', 'Name A–Z'] as const;
+export const DETAIL_FIELD_LIMIT = 30;
 export const workspaceLimits = {
   entries: 5000,
   relationships: 20000,
@@ -58,7 +59,7 @@ export const snapshotSchema = z.object({
   aliases: z.array(z.string().trim().min(1).max(80)).max(20).default([]),
   fields: z
     .array(z.object({ label: z.string().trim().min(1).max(60), value: z.string().max(2000) }))
-    .max(30)
+    .max(DETAIL_FIELD_LIMIT)
     .default([]),
   summary: z.string().max(500),
   body: z.string().max(50000),

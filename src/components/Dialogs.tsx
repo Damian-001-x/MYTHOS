@@ -25,6 +25,7 @@ import { CompareWithCurrent, RevisionWorkbench } from './RevisionComparison';
 import { EntryActionMenu } from './EntryActionMenu';
 import { MarkdownNotes } from './MarkdownNotes';
 import { imageMimeFromHeader } from '../lib/images';
+import { detailTemplateGroups, suggestDetails } from '../lib/detail-templates';
 import {
   draftKey,
   readDraft,
@@ -36,6 +37,7 @@ import {
 import {
   canonStatuses,
   datePrecisions,
+  DETAIL_FIELD_LIMIT,
   displayType,
   entryTypes,
   fieldTemplates,
@@ -107,13 +109,15 @@ export function EntryEditor({
   onClose: () => void;
   onSave: (entry: EntrySnapshot, cleanup?: DraftCleanup[]) => string | null;
 }) {
-  const [form, setForm] = useState<EntrySnapshot>(
-    entry
+  const [editorState, setEditorState] = useState<{ form: EntrySnapshot; detailMessage: string }>(() => ({
+    form: entry
       ? snapshotEntry(entry)
       : recovered
         ? recovered.value.form
         : { ...emptySnapshot(defaultType), ...draft },
-  );
+    detailMessage: '',
+  }));
+  const { form, detailMessage } = editorState;
   const [tags, setTags] = useState(recovered?.value.tags ?? form.tags.join(', '));
   const [aliases, setAliases] = useState(recovered?.value.aliases ?? form.aliases.join(', '));
   const [linkTarget, setLinkTarget] = useState('');
@@ -150,8 +154,9 @@ export function EntryEditor({
         }
       }
     }
-    return names.slice(0, 30 - form.fields.length);
+    return names.slice(0, Math.max(0, DETAIL_FIELD_LIMIT - form.fields.length));
   }, [entries, entryId, form.type, form.customType, form.fields]);
+  const existingDetailNames = new Set(form.fields.map((field) => field.label.trim().toLocaleLowerCase()));
   const key = draftKey(draftScope, entryId);
   const [candidate, setCandidate] = useState(() => {
     const found = readDraft(draftScope, entryId);
@@ -177,7 +182,33 @@ export function EntryEditor({
   const fileRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const update = <K extends keyof EntrySnapshot>(key: K, value: EntrySnapshot[K]) =>
-    setForm((current) => ({ ...current, [key]: value }));
+    setEditorState((current) => ({ ...current, form: { ...current.form, [key]: value } }));
+  const setDetailMessage = (message: string) =>
+    setEditorState((current) => ({ ...current, detailMessage: message }));
+
+  function addSuggestedDetails(labels: readonly string[]) {
+    // Calculate against the latest form and update feedback atomically, even if
+    // two actions are queued together. Never replace existing names or values.
+    setEditorState((current) => {
+      const result = suggestDetails(current.form.fields, labels);
+      if (result.status === 'present') {
+        return {
+          ...current,
+          detailMessage: 'Those detail names are already present; no values were changed.',
+        };
+      }
+      if (result.status === 'limit') {
+        return {
+          ...current,
+          detailMessage: `This set needs ${result.needed} open ${result.needed === 1 ? 'detail slot' : 'detail slots'}, but only ${result.available} ${result.available === 1 ? 'remains' : 'remain'}. Remove details or choose individual prompts; nothing was changed.`,
+        };
+      }
+      return {
+        form: { ...current.form, fields: result.fields },
+        detailMessage: `Added ${result.count} ${result.count === 1 ? 'detail' : 'details'}. Existing values were kept.`,
+      };
+    });
+  }
 
   function persistDraft(force = false, updateStatus = true): DraftCleanup | undefined {
     if (candidate || imageLoading || (!dirty && !force)) return undefined;
@@ -391,7 +422,7 @@ export function EntryEditor({
                 onClick={() => {
                   const saved = candidate.value;
                   if (!saved) return;
-                  setForm(saved.form);
+                  setEditorState({ form: saved.form, detailMessage: '' });
                   setTags(saved.tags);
                   setAliases(saved.aliases);
                   setRetireRecovered(false);
@@ -465,7 +496,13 @@ export function EntryEditor({
           </label>
           <label className="field">
             <span>Entry type</span>
-            <select value={form.type} onChange={(e) => update('type', e.target.value as EntryType)}>
+            <select
+              value={form.type}
+              onChange={(e) => {
+                update('type', e.target.value as EntryType);
+                setDetailMessage('');
+              }}
+            >
               {entryTypes.map((type) => (
                 <option key={type}>{type}</option>
               ))}
@@ -684,11 +721,14 @@ export function EntryEditor({
             <summary>
               Structured details <small>optional · {form.fields.length} fields</small>
             </summary>
-            <p>Add your own fields or start with a suggested {form.type.toLowerCase()} template.</p>
+            <p>
+              Add your own fields or choose optional prompts for this type. Entries can have up to{' '}
+              {DETAIL_FIELD_LIMIT} details.
+            </p>
             {form.fields.map((field, index) => (
               <div className="structured-field-row" key={index}>
                 <label className="field">
-                  <span>Detail name</span>
+                  <span>Detail {index + 1} name</span>
                   <input
                     aria-label={`Detail ${index + 1} name`}
                     maxLength={60}
@@ -705,7 +745,7 @@ export function EntryEditor({
                   />
                 </label>
                 <label className="field">
-                  <span>Value</span>
+                  <span>Detail {index + 1} value</span>
                   <textarea
                     aria-label={`Detail ${index + 1} value`}
                     rows={2}
@@ -741,8 +781,11 @@ export function EntryEditor({
               <button
                 type="button"
                 className="button button-subtle"
-                disabled={form.fields.length >= 30}
-                onClick={() => update('fields', [...form.fields, { label: '', value: '' }])}
+                disabled={form.fields.length >= DETAIL_FIELD_LIMIT}
+                onClick={() => {
+                  setDetailMessage('');
+                  update('fields', [...form.fields, { label: '', value: '' }]);
+                }}
               >
                 <Plus size={15} /> Add detail
               </button>
@@ -750,16 +793,7 @@ export function EntryEditor({
                 <button
                   type="button"
                   className="text-button"
-                  onClick={() => {
-                    const existing = new Set(
-                      form.fields.map((field) => field.label.trim().toLocaleLowerCase()),
-                    );
-                    const additions = fieldTemplates[form.type]
-                      .filter((label) => !existing.has(label.toLocaleLowerCase()))
-                      .slice(0, 30 - form.fields.length)
-                      .map((label) => ({ label, value: '' }));
-                    update('fields', [...form.fields, ...additions]);
-                  }}
+                  onClick={() => addSuggestedDetails(fieldTemplates[form.type])}
                 >
                   Use suggested fields
                 </button>
@@ -768,17 +802,55 @@ export function EntryEditor({
                 <button
                   type="button"
                   className="text-button"
-                  onClick={() =>
-                    update('fields', [
-                      ...form.fields,
-                      ...reusableCustomFields.map((label) => ({ label, value: '' })),
-                    ])
-                  }
+                  onClick={() => addSuggestedDetails(reusableCustomFields)}
                 >
                   Use fields from other {form.customType.trim()} entries
                 </button>
               )}
             </div>
+            <p className="detail-template-status" role="status">
+              {detailMessage}
+            </p>
+            {detailTemplateGroups[form.type].length > 0 && (
+              <div className="detail-template-library">
+                <h3>Explore {form.type.toLowerCase()} detail groups</h3>
+                <p>
+                  Choose individual prompts or add a whole group. Prompts become ordinary text details; use
+                  connections to link entries. Existing names and values are never replaced.
+                </p>
+                <div className="detail-template-groups">
+                  {detailTemplateGroups[form.type].map((group) => (
+                    <details className="detail-template-group" key={`${form.type}-${group.name}`}>
+                      <summary>{group.name}</summary>
+                      <ul className="detail-template-prompts" aria-label={`${group.name} prompts`}>
+                        {group.labels.map((label) => {
+                          const present = existingDetailNames.has(label.toLocaleLowerCase());
+                          return (
+                            <li key={label}>
+                              <button
+                                type="button"
+                                className="detail-template-prompt"
+                                onClick={() => addSuggestedDetails([label])}
+                              >
+                                {present ? 'Present: ' : 'Add: '}
+                                {label}
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      <button
+                        type="button"
+                        className="button button-subtle"
+                        onClick={() => addSuggestedDetails(group.labels)}
+                      >
+                        Add {group.name} details
+                      </button>
+                    </details>
+                  ))}
+                </div>
+              </div>
+            )}
           </details>
           <label className="field field-wide">
             <span>

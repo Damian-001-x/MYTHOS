@@ -4065,3 +4065,77 @@ select,
 .recent-search-list button:hover {
   background: var(--appearance-accent-wash);
 }
+
+/* Optional templates add only ordinary named details to the editor. */
+.structured-fields > .detail-template-status:empty {
+  margin: 0;
+}
+.structured-fields > .detail-template-status:not(:empty) {
+  color: var(--appearance-text);
+  background: var(--appearance-raised);
+  border: 1px solid var(--appearance-line);
+  border-radius: 5px;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.detail-template-library {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--appearance-line);
+}
+.detail-template-library h3 {
+  margin: 0;
+  color: var(--appearance-text);
+  font-size: 16px;
+}
+.detail-template-library p {
+  color: var(--appearance-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 8px 0 12px;
+}
+.detail-template-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.detail-template-group {
+  flex: 1 1 210px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--appearance-line);
+  border-radius: 5px;
+  background: var(--appearance-raised);
+}
+.detail-template-group > summary {
+  color: var(--appearance-text);
+  font-weight: 600;
+}
+.detail-template-prompts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 12px;
+  padding: 0;
+  list-style: none;
+}
+.detail-template-prompts li {
+  max-width: 100%;
+}
+.detail-template-prompt {
+  min-height: 36px;
+  max-width: 100%;
+  padding: 5px 9px;
+  border: 1px solid var(--appearance-line-strong);
+  border-radius: 5px;
+  color: var(--appearance-text);
+  background: var(--appearance-surface);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.detail-template-prompt:hover {
+  background: var(--appearance-accent-wash);
+}
