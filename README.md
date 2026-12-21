@@ -91,7 +91,10 @@ npm run build
 npm test                         # archive model and isolated PostgreSQL/RLS tests
 npx playwright install chromium   # once per machine
 npm run test:e2e                 # browser journeys, mocked cloud, and automated accessibility checks
+npm run smoke:deployment         # anonymous, read-only smoke test of the production deployment
 ```
+
+The deployment smoke test uses an isolated guest browser and checks the welcome screen, mobile layout, model picker, admin denial, and unauthenticated API guards. It does not create an account, make an AI request, or verify provider credentials. Set `MYTHOS_SMOKE_ORIGIN` to another deployment origin to test it instead. In GitHub Actions it runs only on a push whose commit message includes `[live-smoke]`, avoiding a dependency on production when testing unreleased changes.
 
 The SQL tests use an isolated PGlite PostgreSQL instance and exercise owner isolation, direct-write denial, validation, rollback, revision conflicts, older-client compatibility and combined size limits, saved views, sharing, expiration, revocation, deletion, administrator authorization, provider controls, and AI quotas. Model routing is tested against mocked provider responses. Browser cloud tests and AI tests use mock services, not the live authentication/email or AI providers. The live MYTHOS database was also smoke-tested in rolled-back transactions for owner isolation, stale-write protection, archive and saved-view round trips, older-client compatibility, selected-only sharing and revocation, administrator checks, AI pause/quota and provider controls, legacy OpenAI claim behavior, and retained views on a legacy save. The 20 MB boundary was tested in PGlite, not against a live 20 MB payload. Automated tests do not constitute an accessibility or security certification.
 

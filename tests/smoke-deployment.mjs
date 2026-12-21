@@ -1,0 +1,83 @@
+import { chromium, expect, request } from '@playwright/test';
+
+// This is intentionally anonymous and read-only: it creates no account, sends
+// no AI request, and keeps the sample archive inside an isolated browser.
+const target = new URL(process.env.MYTHOS_SMOKE_ORIGIN || 'https://mythos-codex.vercel.app');
+if (
+  !['http:', 'https:'].includes(target.protocol) ||
+  target.username ||
+  target.password ||
+  target.pathname !== '/' ||
+  target.search ||
+  target.hash
+) {
+  throw new Error(
+    'MYTHOS_SMOKE_ORIGIN must be an HTTP(S) origin without credentials, a path, query, or fragment.',
+  );
+}
+const origin = target.origin;
+const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+const browser = await chromium.launch(
+  executablePath ? { executablePath, args: ['--no-sandbox'] } : undefined,
+);
+const context = await browser.newContext({
+  viewport: { width: 320, height: 800 },
+  reducedMotion: 'reduce',
+});
+const page = await context.newPage();
+const pageErrors = [];
+page.on('pageerror', (error) => pageErrors.push(error.message));
+
+try {
+  const response = await page.goto(`${origin}/#assistant`, {
+    waitUntil: 'domcontentloaded',
+    timeout: 30_000,
+  });
+  expect(response?.status()).toBe(200);
+  await expect(page.getByRole('heading', { name: 'Welcome, Archivist.' })).toBeVisible({ timeout: 15_000 });
+  expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toContain('DM Sans');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+  const image = await context.request.get(`${origin}/images/realm-hero.webp`);
+  expect(image.status()).toBe(200);
+  expect(image.headers()['content-type']).toContain('image/');
+
+  await page.getByRole('button', { name: 'Continue with a local archive' }).click();
+  await expect(page.getByRole('heading', { name: 'Archivist’s assistant' })).toBeVisible();
+  const primary = page.getByRole('radio', { name: /Gemini Primary/i });
+  await expect(primary).toBeChecked();
+  await expect(primary).toBeDisabled();
+  await expect(page.getByRole('radio', { name: /Gemini Alternate/i })).toBeVisible();
+  await expect(page.getByRole('radio', { name: /OpenAI Alternative/i })).toBeVisible();
+  await expect(page.getByRole('radio', { name: /Claude Alternative/i })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Ask the assistant' })).toBeDisabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+  await page.evaluate(() => {
+    window.location.hash = 'admin';
+  });
+  await expect(page.getByText('A verified administrator account is required.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Admin console' })).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
+
+  const api = await request.newContext();
+  try {
+    for (const response of [
+      await api.get(`${origin}/api/assistant`),
+      await api.post(`${origin}/api/assistant`, { data: {} }),
+    ]) {
+      expect(response.status()).toBe(401);
+      expect(await response.json()).toEqual({ error: 'Sign in to use the assistant.' });
+    }
+    const unsupported = await api.delete(`${origin}/api/assistant`);
+    expect(unsupported.status()).toBe(405);
+    expect(unsupported.headers().allow).toBe('GET, POST');
+  } finally {
+    await api.dispose();
+  }
+  console.log(
+    'Anonymous deployment smoke passed: welcome, mobile layout, models, admin denial, and API guards.',
+  );
+} finally {
+  await browser.close();
+}

@@ -24,3 +24,6 @@ jobs:
       - run: npm test
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
+      - name: Smoke-test the live deployment (opt-in)
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[live-smoke]')
+        run: npm run smoke:deployment
