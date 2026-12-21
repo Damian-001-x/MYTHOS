@@ -19,6 +19,7 @@ import {
   type AdminOverview,
 } from '../lib/admin';
 import { AssistantRequest } from './Assistant';
+import { HoldToConfirm } from './HoldToConfirm';
 
 type Access = { allowed: boolean; checking: boolean; error: boolean; retry: () => void };
 
@@ -84,9 +85,10 @@ export function AdminPage({ cloud, access }: { cloud: CloudArchive; access: Acce
     };
   }, [access.allowed, accountId, refreshVersion]);
 
-  async function cleanup() {
-    if (working || !access.allowed) return;
+  async function cleanup(confirmedByHold = false) {
+    if (working || !access.allowed || !overview?.expired_shares) return;
     if (
+      !confirmedByHold &&
       !window.confirm(
         'Permanently remove ALL expired share links across accounts? These links are already unreadable. Active links and archives are not changed.',
       )
@@ -218,9 +220,20 @@ export function AdminPage({ cloud, access }: { cloud: CloudArchive; access: Acce
           {feedback}
         </p>
       )}
+      {!overview && loading && (
+        <div className="admin-stats admin-skeleton" aria-hidden="true">
+          {[0, 1, 2, 3].map((item) => (
+            <div className="admin-stat" key={item}>
+              <span />
+              <strong />
+              <small />
+            </div>
+          ))}
+        </div>
+      )}
       {overview && (
         <>
-          <div className="admin-stats">
+          <div className="admin-stats snapshot-handoff">
             {stats.map(({ label, value, note, icon: Icon }) => (
               <section key={label} className="admin-stat">
                 <div>
@@ -291,14 +304,19 @@ export function AdminPage({ cloud, access }: { cloud: CloudArchive; access: Acce
                       {overview.expired_shares} expired links are no longer readable. Removing them frees
                       their owners’ share slots.
                     </p>
+                    <p id="admin-cleanup-hint">
+                      Hold for one second and release to confirm, or activate once to review a confirmation.
+                      Drag away before releasing to cancel.
+                    </p>
                   </div>
-                  <button
-                    className="button button-subtle"
+                  <HoldToConfirm
                     disabled={working || overview.expired_shares === 0}
-                    onClick={() => void cleanup()}
+                    describedBy="admin-cleanup-hint"
+                    onHold={() => void cleanup(true)}
+                    onReview={() => void cleanup()}
                   >
                     Remove expired links
-                  </button>
+                  </HoldToConfirm>
                 </div>
                 <div className="admin-tool">
                   <div>

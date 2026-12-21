@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react';
 import {
   ArrowDown,
   ArrowRight,
@@ -109,7 +109,7 @@ export function RecoveryScreen({ onDone }: { onDone: () => void }) {
               {error}
             </p>
           )}
-          <button className="landing-primary" type="submit" disabled={busy}>
+          <button className="landing-primary progress-button" type="submit" disabled={busy} aria-busy={busy}>
             {busy ? (
               <>
                 <LoaderCircle className="spin" size={17} /> Updating password…
@@ -152,6 +152,16 @@ export function Landing({ onGuest }: { onGuest: () => void }) {
       });
       window.setTimeout(() => emailRef.current?.focus({ preventScroll: true }), 250);
     }
+  }
+
+  function moveMagnet(event: PointerEvent<HTMLButtonElement>) {
+    if (event.pointerType !== 'mouse' || window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+      return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = Math.max(-1, Math.min(1, (event.clientX - (rect.left + rect.width / 2)) / (rect.width / 2)));
+    const y = Math.max(-1, Math.min(1, (event.clientY - (rect.top + rect.height / 2)) / (rect.height / 2)));
+    event.currentTarget.style.setProperty('--magnet-x', `${(x * 3).toFixed(1)}px`);
+    event.currentTarget.style.setProperty('--magnet-y', `${(y * 2).toFixed(1)}px`);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -230,8 +240,15 @@ export function Landing({ onGuest }: { onGuest: () => void }) {
                   type="button"
                   className="landing-primary landing-hero-cta"
                   onClick={() => chooseMode('signup', true)}
+                  onPointerMove={moveMagnet}
+                  onPointerLeave={(event) => {
+                    event.currentTarget.style.removeProperty('--magnet-x');
+                    event.currentTarget.style.removeProperty('--magnet-y');
+                  }}
                 >
-                  Begin your archive <ArrowRight size={17} />
+                  <span className="magnetic-content">
+                    Begin your archive <ArrowRight size={17} />
+                  </span>
                 </button>
                 <a href="#inside" className="landing-discover">
                   Discover the Codex <ArrowDown size={15} />
@@ -316,7 +333,12 @@ export function Landing({ onGuest }: { onGuest: () => void }) {
                       {message}
                     </p>
                   )}
-                  <button className="landing-primary landing-submit" type="submit" disabled={working}>
+                  <button
+                    className="landing-primary landing-submit progress-button"
+                    type="submit"
+                    disabled={working}
+                    aria-busy={working}
+                  >
                     {working ? (
                       <>
                         <LoaderCircle className="spin" size={17} />{' '}

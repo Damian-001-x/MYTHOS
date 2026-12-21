@@ -371,3 +371,399 @@
     gap: 16px;
   }
 }
+
+/* Tactile motion is decorative: every control remains usable without motion. */
+.auth-tabs button,
+.view-toggle button,
+.favorites-filter,
+.landing-password-toggle {
+  transition:
+    transform 0.16s ease,
+    color 0.16s ease;
+}
+.auth-tabs button:active,
+.view-toggle button:active,
+.favorites-filter:active,
+.landing-password-toggle:active {
+  transform: scale(0.94, 0.9);
+}
+.magnetic-content {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  transform: translate(var(--magnet-x, 0), var(--magnet-y, 0));
+  transition: transform 0.16s ease-out;
+  pointer-events: none;
+}
+.view-toggle {
+  position: relative;
+  isolation: isolate;
+}
+.view-toggle::before {
+  content: '';
+  position: absolute;
+  inset: 3px auto 3px 3px;
+  width: calc(50% - 3px);
+  border-radius: 3px;
+  background: #332c25;
+  transition: transform 0.24s ease;
+}
+.view-toggle.is-list::before {
+  transform: translateX(100%);
+}
+.view-toggle button {
+  position: relative;
+  z-index: 1;
+}
+.view-toggle button.active {
+  background: transparent;
+}
+.progress-button {
+  position: relative;
+  overflow: hidden;
+}
+.progress-button::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 40%;
+  height: 3px;
+  opacity: 0;
+  pointer-events: none;
+  background: currentColor;
+}
+.progress-button[aria-busy='true']::after {
+  opacity: 0.75;
+  animation: button-progress 1.15s ease-in-out infinite;
+}
+@keyframes button-progress {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(360%);
+  }
+}
+.hold-confirm {
+  position: relative;
+  overflow: hidden;
+  touch-action: manipulation;
+}
+.hold-confirm::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: #a98a5a55;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.12s ease-out;
+  pointer-events: none;
+}
+.hold-confirm.is-holding::before {
+  transform: scaleX(1);
+  transition: transform 1s linear;
+}
+.hold-confirm.is-armed::before {
+  background: #c7a36e77;
+}
+.hold-confirm > span {
+  position: relative;
+}
+.admin-skeleton .admin-stat > span,
+.admin-skeleton .admin-stat > strong,
+.admin-skeleton .admin-stat > small {
+  display: block;
+  height: 10px;
+  border-radius: 3px;
+  background: linear-gradient(100deg, #39312c 20%, #594a3c 48%, #39312c 75%);
+  background-size: 220% 100%;
+  animation: skeleton-shimmer 1.5s ease-in-out infinite;
+}
+.admin-skeleton .admin-stat > span {
+  width: 54%;
+}
+.admin-skeleton .admin-stat > strong {
+  width: 38%;
+  height: 30px;
+  margin: 12px 0 7px;
+}
+.admin-skeleton .admin-stat > small {
+  width: 76%;
+  height: 8px;
+}
+.snapshot-handoff {
+  animation: snapshot-in 0.22s ease-out both;
+}
+@keyframes skeleton-shimmer {
+  to {
+    background-position: -220% 0;
+  }
+}
+@keyframes snapshot-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.entry-card:hover .entry-card-image > img {
+  transform: scale(1.035) rotate(var(--velocity-tilt, 0deg));
+}
+.favorite-button svg,
+.detail-favorite svg,
+.archive-list-row .icon-button svg,
+.favorites-filter svg {
+  transition:
+    transform 0.2s ease,
+    fill 0.2s ease,
+    filter 0.2s ease;
+}
+.favorite-button[aria-pressed='true'] svg,
+.detail-favorite[aria-pressed='true'] svg,
+.archive-list-row .icon-button[aria-pressed='true'] svg {
+  animation: heart-fill 0.38s ease-out;
+  filter: drop-shadow(0 0 5px #d2ab6c88);
+}
+@keyframes heart-fill {
+  0% {
+    transform: scale(0.72, 0.86);
+  }
+  48% {
+    transform: scale(1.2, 1.08);
+  }
+  75% {
+    transform: scale(0.94, 1.04);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* The popover flips toward the space available inside the entry drawer. */
+.entry-action-menu {
+  position: relative;
+}
+.entry-action-menu[open] {
+  z-index: 6;
+}
+.entry-action-menu summary {
+  list-style: none;
+  cursor: pointer;
+}
+.entry-action-menu summary::-webkit-details-marker {
+  display: none;
+}
+.entry-action-popover {
+  position: absolute;
+  z-index: 6;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 190px;
+  max-width: calc(100vw - 32px);
+  padding: 5px;
+  border: 1px solid #6c5842;
+  border-radius: 5px;
+  background: #252124;
+  box-shadow: 0 12px 35px #000a;
+  transform-origin: top right;
+  animation: menu-appear 0.16s ease-out;
+}
+.entry-action-menu[data-vertical='up'] .entry-action-popover {
+  top: auto;
+  bottom: calc(100% + 6px);
+  transform-origin: bottom right;
+}
+.entry-action-menu[data-horizontal='start'] .entry-action-popover {
+  left: 0;
+  right: auto;
+  transform-origin: top left;
+}
+.entry-action-menu[data-horizontal='start'][data-vertical='up'] .entry-action-popover {
+  transform-origin: bottom left;
+}
+.entry-action-popover button {
+  width: 100%;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: #eadfce;
+  text-align: left;
+  font-size: 11px;
+}
+.entry-action-popover button:hover,
+.entry-action-popover button:focus-visible {
+  background: #44382e;
+}
+@keyframes menu-appear {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* Version workbench: snapshots and text are rendered as text, never HTML. */
+.revision-workbench {
+  margin: 14px 0 18px;
+  border: 1px solid #554534;
+  border-radius: 5px;
+  background: #211e1d;
+}
+.revision-workbench > summary {
+  padding: 12px;
+  color: #e8cba1;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.revision-workbench-body {
+  padding: 0 12px 14px;
+}
+.revision-workbench-body > p,
+.revision-diff-key,
+.revision-change-count {
+  color: #c8bbab;
+  font-size: 10.5px;
+  line-height: 1.6;
+}
+.revision-selectors {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 14px 0;
+}
+.revision-selectors label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.revision-selectors label > span {
+  color: #e0d1bd;
+  font-size: 10px;
+  font-weight: 700;
+}
+.revision-selectors select {
+  width: 100%;
+  min-width: 0;
+}
+.revision-comparison {
+  margin-top: 11px;
+}
+.revision-difference h4 {
+  margin: 0;
+  color: #f1dfc5;
+  font-size: 11px;
+}
+.revision-difference .revision-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.revision-value {
+  min-width: 0;
+}
+.revision-value > span {
+  display: block;
+  margin: 0 0 4px;
+  color: #d4bb96;
+}
+.revision-value p {
+  min-height: 34px;
+  margin: 0;
+  padding: 8px;
+  color: #e3d8c9;
+  line-height: 1.55;
+}
+.revision-value img {
+  display: block;
+  width: 100%;
+  max-height: 180px;
+  object-fit: contain;
+  background: #171518;
+  border-radius: 3px;
+}
+.revision-diff-scroll {
+  max-height: 420px;
+  margin-top: 6px;
+  overflow: auto;
+  border: 1px solid #4b4037;
+  border-radius: 4px;
+}
+.revision-diff-chunk {
+  padding: 8px 10px;
+  background: #1b1a1c;
+}
+.revision-diff-chunk + .revision-diff-chunk {
+  border-top: 1px solid #403830;
+}
+.revision-diff-chunk.is-removed {
+  background: #392422;
+}
+.revision-diff-chunk.is-added {
+  background: #233329;
+}
+.revision-diff-chunk strong {
+  color: #e9d6bc;
+  font-size: 9px;
+}
+.revision-diff-chunk pre {
+  margin: 4px 0 0;
+  color: #eee5d9;
+  font:
+    11px/1.55 'DM Sans',
+    sans-serif;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 420px) {
+  .revision-selectors,
+  .revision-difference .revision-split {
+    grid-template-columns: 1fr;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .entry-card:hover,
+  .entry-card:hover .entry-card-image > img,
+  .landing-primary:hover:not(:disabled),
+  .landing-primary:active:not(:disabled),
+  .magnetic-content,
+  .auth-tabs button:active,
+  .view-toggle button:active,
+  .favorites-filter:active,
+  .landing-password-toggle:active,
+  .favorite-button:active svg {
+    transform: none !important;
+  }
+  .magnetic-content {
+    transition: none !important;
+  }
+  .progress-button[aria-busy='true']::after {
+    width: 100%;
+    opacity: 0.45;
+    animation: none;
+    transform: none;
+  }
+  .admin-skeleton .admin-stat > span,
+  .admin-skeleton .admin-stat > strong,
+  .admin-skeleton .admin-stat > small {
+    animation: none;
+  }
+  .hold-confirm.is-holding:not(.is-armed)::before {
+    transform: scaleX(0);
+  }
+  .hold-confirm.is-armed::before {
+    transform: scaleX(1);
+  }
+}

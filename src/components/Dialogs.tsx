@@ -16,6 +16,7 @@ import {
   Check,
   Clock3,
   Heading2,
+  Heart,
   ImagePlus,
   Italic,
   Link2,
@@ -23,13 +24,14 @@ import {
   Plus,
   RotateCcw,
   Search,
-  Star,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { Modal } from './Modal';
 import { EntryImage, Status, TypeIcon } from './Visuals';
+import { CompareWithCurrent, RevisionWorkbench } from './RevisionComparison';
+import { EntryActionMenu } from './EntryActionMenu';
 import { imageMimeFromHeader } from '../lib/images';
 import {
   draftKey,
@@ -826,6 +828,12 @@ export function SearchDialog({
   onOpenEntry: (id: string) => void;
 }) {
   const [query, setQuery] = useState('');
+  const searchInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    // The native dialog opens after React mounts its children. Focus once it is visible.
+    const frame = window.requestAnimationFrame(() => searchInput.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
   const matches = searchEntries(workspace.entries, workspace.relationships, query).sort((a, b) =>
     b.updatedAt.localeCompare(a.updatedAt),
   );
@@ -836,7 +844,7 @@ export function SearchDialog({
         <div className="search-field-large">
           <Search size={19} />
           <input
-            autoFocus
+            ref={searchInput}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Search names, notes, tags, or connections…"
@@ -939,7 +947,7 @@ export function EntryDetail({
               aria-label={entry.favorite ? 'Remove from favorites' : 'Add to favorites'}
               aria-pressed={entry.favorite}
             >
-              <Star size={17} fill={entry.favorite ? 'currentColor' : 'none'} />
+              <Heart size={17} fill={entry.favorite ? 'currentColor' : 'none'} />
             </button>
           </div>
           <p className="detail-summary">{entry.summary || 'A story waiting to be written.'}</p>
@@ -950,6 +958,13 @@ export function EntryDetail({
             <button className="button button-subtle" onClick={onConnect} disabled={!!entry.archivedAt}>
               <Link2 size={15} /> Connect
             </button>
+            <EntryActionMenu
+              onEdit={onEdit}
+              onHistory={() => {
+                setTab('history');
+                historyTab.current?.focus();
+              }}
+            />
             <button
               className="icon-button danger-button"
               onClick={onArchive}
@@ -1128,93 +1143,41 @@ export function EntryDetail({
           >
             <h3>PREVIOUS VERSIONS</h3>
             <p className="muted-copy">
-              Every edit keeps the previous version on this device. Restoring creates another revision.
+              Each edit keeps the previous entry snapshot, up to 40 versions. Restoring saves the current
+              version to history.
             </p>
             {entry.revisions.length ? (
-              <div className="revision-list">
-                {entry.revisions.map((revision) => (
-                  <div key={revision.id} className="revision-item">
-                    <div className="revision-row">
-                      <span>
-                        <strong>{revision.snapshot.title}</strong>
-                        <small>
-                          {new Date(revision.savedAt).toLocaleString()} · {revision.snapshot.status}
-                        </small>
-                      </span>
-                      <button className="text-button" onClick={() => onRestoreRevision(revision.id)}>
-                        Restore
-                      </button>
+              <>
+                <RevisionWorkbench key={`${entry.updatedAt}:${entry.revisions[0].id}`} entry={entry} />
+                {new Set(entry.revisions.map((revision) => revision.id)).size !== entry.revisions.length && (
+                  <p className="muted-copy" role="note">
+                    Some imported versions have duplicate IDs. They can be compared, but their restore buttons
+                    are disabled to avoid restoring the wrong version.
+                  </p>
+                )}
+                <div className="revision-list">
+                  {entry.revisions.map((revision, index) => (
+                    <div key={`${revision.id}-${index}`} className="revision-item">
+                      <div className="revision-row">
+                        <span>
+                          <strong>{revision.snapshot.title}</strong>
+                          <small>
+                            {new Date(revision.savedAt).toLocaleString()} · {revision.snapshot.status}
+                          </small>
+                        </span>
+                        <button
+                          className="text-button"
+                          disabled={entry.revisions.filter((item) => item.id === revision.id).length !== 1}
+                          onClick={() => onRestoreRevision(revision.id)}
+                        >
+                          Restore
+                        </button>
+                      </div>
+                      <CompareWithCurrent before={revision.snapshot} entry={entry} />
                     </div>
-                    <details className="revision-compare">
-                      <summary>Compare with current</summary>
-                      {(
-                        [
-                          ['Title', revision.snapshot.title, entry.title],
-                          ['Type', displayType(revision.snapshot), displayType(entry)],
-                          ['Status', revision.snapshot.status, entry.status],
-                          ['Summary', revision.snapshot.summary, entry.summary],
-                          ['Story & notes', revision.snapshot.body, entry.body],
-                          ['Aliases', revision.snapshot.aliases.join(', '), entry.aliases.join(', ')],
-                          ['Tags', revision.snapshot.tags.join(', '), entry.tags.join(', ')],
-                          [
-                            'Details',
-                            revision.snapshot.fields
-                              .map((field) => `${field.label}: ${field.value}`)
-                              .join('\n'),
-                            entry.fields.map((field) => `${field.label}: ${field.value}`).join('\n'),
-                          ],
-                          [
-                            'Date',
-                            [
-                              revision.snapshot.eventDate,
-                              revision.snapshot.eventEndDate,
-                              revision.snapshot.datePrecision,
-                              revision.snapshot.eventEra,
-                              revision.snapshot.eventCalendar,
-                              revision.snapshot.eventOrder,
-                            ].join(' · '),
-                            [
-                              entry.eventDate,
-                              entry.eventEndDate,
-                              entry.datePrecision,
-                              entry.eventEra,
-                              entry.eventCalendar,
-                              entry.eventOrder,
-                            ].join(' · '),
-                          ],
-                          [
-                            'Cover',
-                            revision.snapshot.image === entry.image
-                              ? 'Unchanged'
-                              : revision.snapshot.image
-                                ? 'Earlier image'
-                                : 'No image',
-                            revision.snapshot.image === entry.image
-                              ? 'Unchanged'
-                              : entry.image
-                                ? 'Current image'
-                                : 'No image',
-                          ],
-                        ] as [string, string, string][]
-                      )
-                        .filter(([, before, after]) => before !== after)
-                        .map(([label, before, after]) => (
-                          <div className="revision-difference" key={label}>
-                            <strong>{label}</strong>
-                            <div>
-                              <span>Earlier</span>
-                              <p>{before || '—'}</p>
-                            </div>
-                            <div>
-                              <span>Current</span>
-                              <p>{after || '—'}</p>
-                            </div>
-                          </div>
-                        ))}
-                    </details>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              </>
             ) : (
               <p className="empty-inline">No earlier versions yet. Edit this entry to create one.</p>
             )}

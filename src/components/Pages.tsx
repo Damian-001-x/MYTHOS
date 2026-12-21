@@ -12,6 +12,7 @@ import {
   FileText,
   FolderOpen,
   Grid2X2,
+  Heart,
   LibraryBig,
   Link2,
   List,
@@ -20,7 +21,6 @@ import {
   Search,
   Settings2,
   Sparkles,
-  Star,
   Upload,
   UsersRound,
   WandSparkles,
@@ -438,9 +438,9 @@ export function ArchivePage({
             aria-pressed={favoritesOnly}
             onClick={() => setFavoritesOnly((value) => !value)}
           >
-            <Star size={14} fill={favoritesOnly ? 'currentColor' : 'none'} /> Favorites
+            <Heart size={14} fill={favoritesOnly ? 'currentColor' : 'none'} /> Favorites
           </button>
-          <div className="view-toggle">
+          <div className={`view-toggle ${layout === 'list' ? 'is-list' : ''}`}>
             <button
               className={layout === 'grid' ? 'active' : ''}
               aria-label="Grid view"
@@ -538,7 +538,7 @@ export function ArchivePage({
                   }
                   aria-pressed={entry.favorite}
                 >
-                  <Star size={16} fill={entry.favorite ? 'currentColor' : 'none'} />
+                  <Heart size={16} fill={entry.favorite ? 'currentColor' : 'none'} />
                 </button>
               </div>
             ))}

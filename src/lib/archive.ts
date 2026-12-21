@@ -301,8 +301,10 @@ export function updateEntry(entry: Entry, snapshot: EntrySnapshot, now = new Dat
 }
 
 export function restoreRevision(entry: Entry, revisionId: string, now = new Date().toISOString()): Entry {
-  const revision = entry.revisions.find((item) => item.id === revisionId);
-  return revision ? updateEntry(entry, revision.snapshot, now) : entry;
+  const matches = entry.revisions.filter((item) => item.id === revisionId);
+  // Old or imported backups may have duplicate revision IDs. Never restore an
+  // arbitrary matching snapshot if its identity is ambiguous.
+  return matches.length === 1 ? updateEntry(entry, matches[0].snapshot, now) : entry;
 }
 
 export function addRelationship(

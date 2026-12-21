@@ -1,12 +1,13 @@
+import { useEffect, useRef, type PointerEvent } from 'react';
 import {
   BookOpen,
   Castle,
   Crown,
   Gem,
+  Heart,
   PawPrint,
   PenLine,
   Sparkles,
-  Star,
   Swords,
   UserRound,
   type LucideIcon,
@@ -86,8 +87,40 @@ export function EntryCard({
   onOpen: () => void;
   onFavorite: () => void;
 }) {
+  const lastPointer = useRef<{ x: number; time: number } | null>(null);
+  const settle = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (settle.current !== null) window.clearTimeout(settle.current);
+    },
+    [],
+  );
+
+  function moveArtwork(event: PointerEvent<HTMLElement>) {
+    if (event.pointerType !== 'mouse' || window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+      return;
+    const now = event.timeStamp;
+    const previous = lastPointer.current;
+    lastPointer.current = { x: event.clientX, time: now };
+    if (!previous) return;
+    const velocity = (event.clientX - previous.x) / Math.max(8, now - previous.time);
+    const angle = Math.max(-0.9, Math.min(0.9, velocity * 0.45));
+    const element = event.currentTarget;
+    element.style.setProperty('--velocity-tilt', `${angle.toFixed(2)}deg`);
+    if (settle.current !== null) window.clearTimeout(settle.current);
+    settle.current = window.setTimeout(() => element.style.setProperty('--velocity-tilt', '0deg'), 130);
+  }
+
   return (
-    <article className="entry-card">
+    <article
+      className="entry-card"
+      onPointerMove={moveArtwork}
+      onPointerLeave={(event) => {
+        lastPointer.current = null;
+        if (settle.current !== null) window.clearTimeout(settle.current);
+        event.currentTarget.style.removeProperty('--velocity-tilt');
+      }}
+    >
       <button className="entry-card-main" onClick={onOpen} title={`Open ${entry.title}`}>
         <span className="sr-only">Open </span>
         <div className="entry-card-image">
@@ -117,7 +150,7 @@ export function EntryCard({
         aria-pressed={entry.favorite}
         title={entry.favorite ? 'Remove from favorites' : 'Add to favorites'}
       >
-        <Star size={15} fill={entry.favorite ? 'currentColor' : 'none'} strokeWidth={1.5} />
+        <Heart size={15} fill={entry.favorite ? 'currentColor' : 'none'} strokeWidth={1.5} />
       </button>
     </article>
   );

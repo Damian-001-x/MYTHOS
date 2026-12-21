@@ -103,8 +103,9 @@ export function AssistantRequest({
       {!cloud.session && <p className="assistant-note">Sign in under Settings to use AI assistance.</p>}
       <div className="settings-actions">
         <button
-          className="button button-gold"
+          className="button button-gold progress-button"
           type="submit"
+          aria-busy={busy}
           disabled={!cloud.session || !consent || busy || !question.trim()}
         >
           {busy ? (

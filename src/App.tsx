@@ -992,6 +992,15 @@ export default function App() {
           }}
           onRemoveRelationship={removeConnection}
           onRestoreRevision={(revisionId) => {
+            const matches = selected.revisions.filter((revision) => revision.id === revisionId);
+            if (matches.length !== 1) {
+              notify('This version cannot be restored because its ID is missing or ambiguous.');
+              return;
+            }
+            if (JSON.stringify(snapshotEntry(selected)) === JSON.stringify(matches[0].snapshot)) {
+              notify('This version already matches the current entry.');
+              return;
+            }
             if (window.confirm('Restore this revision? Your current version will be saved to history.')) {
               setWorkspace((current) => ({
                 ...current,

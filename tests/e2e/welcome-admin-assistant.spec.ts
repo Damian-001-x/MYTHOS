@@ -14,7 +14,11 @@ const account = {
   created_at: '2026-01-01T00:00:00Z',
 };
 
-async function mockService(page: Page, isAdmin = false) {
+async function mockService(
+  page: Page,
+  isAdmin = false,
+  options: { adminDelayMs?: number; assistantDelayMs?: number } = {},
+) {
   const requests: Array<{ path: string; body: unknown }> = [];
   let expired = 2;
   let aiEnabled = true;
@@ -62,6 +66,7 @@ async function mockService(page: Page, isAdmin = false) {
     if (url.pathname === '/rest/v1/rpc/mythos_is_super_admin') return json(isAdmin);
     if (url.pathname === '/rest/v1/rpc/mythos_admin_overview') {
       if (!isAdmin) return json({ code: '42501', message: 'Administrator access denied' }, 403);
+      if (options.adminDelayMs) await new Promise((resolve) => setTimeout(resolve, options.adminDelayMs));
       return json({
         generated_at: now,
         accounts: 7,
@@ -104,6 +109,8 @@ async function mockService(page: Page, isAdmin = false) {
   });
   await page.route('**/api/assistant', async (route) => {
     requests.push({ path: '/api/assistant', body: route.request().postDataJSON() });
+    if (options.assistantDelayMs)
+      await new Promise((resolve) => setTimeout(resolve, options.assistantDelayMs));
     return route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -293,4 +300,125 @@ test('sends only an explicitly selected excerpt with per-request consent, withou
   expect(sent.consent).toBe(true);
   expect(await page.evaluate(() => localStorage.getItem('mythos-codex.workspace.v1'))).toBe(before);
   await expect(page.getByRole('checkbox', { name: /I agree to send/ })).not.toBeChecked();
+});
+
+test('offers a safe hold shortcut, cancels a drag, and retains a keyboard confirmation path', async ({
+  page,
+}) => {
+  const requests = await mockService(page, true, { adminDelayMs: 1000 });
+  let confirmations = 0;
+  page.on('dialog', (dialog) => {
+    confirmations++;
+    void dialog.dismiss();
+  });
+  await page.goto('/#admin');
+  await signInFromLanding(page);
+  await expect(page.locator('.admin-skeleton')).toBeVisible();
+  await expect(page.getByText('private-account@example.invalid')).toBeVisible();
+  await expect(page.locator('.admin-skeleton')).toHaveCount(0);
+  const button = page.getByRole('button', { name: 'Remove expired links' });
+  await expect(button).toHaveAccessibleDescription(/Hold for one second/);
+  await button.scrollIntoViewIfNeeded();
+  const rect = (await button.boundingBox())!;
+  await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  await page.mouse.down();
+  await expect(button).toHaveClass(/is-holding/);
+  await expect(button).toHaveClass(/is-armed/, { timeout: 3000 });
+  expect(
+    requests.filter((request) => request.path.endsWith('mythos_admin_cleanup_expired_shares')),
+  ).toHaveLength(0);
+  await page.mouse.move(rect.x - 20, rect.y - 20);
+  await expect(button).not.toHaveClass(/is-holding/);
+  await page.mouse.up();
+  expect(
+    requests.filter((request) => request.path.endsWith('mythos_admin_cleanup_expired_shares')),
+  ).toHaveLength(0);
+  expect(confirmations).toBe(0);
+
+  await button.focus();
+  await page.keyboard.press('Enter');
+  await expect.poll(() => confirmations).toBe(1);
+  expect(
+    requests.filter((request) => request.path.endsWith('mythos_admin_cleanup_expired_shares')),
+  ).toHaveLength(0);
+
+  const holdRect = (await button.boundingBox())!;
+  await page.mouse.move(holdRect.x + holdRect.width / 2, holdRect.y + holdRect.height / 2);
+  await page.mouse.down();
+  await expect(button).toHaveClass(/is-holding/);
+  await expect(button).toHaveClass(/is-armed/, { timeout: 3000 });
+  expect(
+    requests.filter((request) => request.path.endsWith('mythos_admin_cleanup_expired_shares')),
+  ).toHaveLength(0);
+  await page.mouse.up();
+  await expect(page.getByText('Removed 2 expired links.')).toBeVisible({ timeout: 4000 });
+  expect(
+    requests.filter((request) => request.path.endsWith('mythos_admin_cleanup_expired_shares')),
+  ).toHaveLength(1);
+  expect(confirmations).toBe(1);
+});
+
+test('shows indeterminate request progress and does not require decorative motion', async ({ page }) => {
+  await mockService(page, false, { assistantDelayMs: 1200 });
+  await page.goto('/#assistant');
+  await signInFromLanding(page);
+  await expect(page.getByRole('heading', { name: 'Archivist’s assistant' })).toBeVisible();
+  await page.getByLabel('Your request').fill('What is a possible title?');
+  await page.getByRole('checkbox', { name: /I agree to send/ }).check();
+  const submit = page.getByRole('button', { name: 'Ask the assistant' });
+  await submit.click();
+  const busy = page.getByRole('button', { name: 'Thinking…' });
+  await expect(busy).toHaveAttribute('aria-busy', 'true');
+  await expect(busy).toBeDisabled();
+  await expect(page.getByLabel('Assistant suggestion')).toBeVisible();
+  await expect(submit).toHaveAttribute('aria-busy', 'false');
+});
+
+test('keeps magnetic and gliding welcome controls usable with a keyboard and reduced motion', async ({
+  page,
+}) => {
+  await mockService(page);
+  await page.goto('/');
+  const cta = page.getByRole('button', { name: 'Begin your archive' });
+  await expect(cta).toBeVisible();
+  const rect = (await cta.boundingBox())!;
+  await page.mouse.move(rect.x + rect.width - 4, rect.y + rect.height / 2);
+  await expect
+    .poll(() => cta.evaluate((element) => element.style.getPropertyValue('--magnet-x')))
+    .not.toBe('');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect
+    .poll(() => cta.locator('.magnetic-content').evaluate((element) => getComputedStyle(element).transform))
+    .toBe('none');
+  await cta.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('button', { name: 'Create account', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(page.getByRole('heading', { name: 'Begin your story.' })).toBeVisible();
+});
+
+test.describe('touch input', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  test('a short tap opens the standard cleanup confirmation instead of requiring a hold', async ({
+    page,
+  }) => {
+    const requests = await mockService(page, true);
+    let confirmation = '';
+    page.on('dialog', (dialog) => {
+      confirmation = dialog.message();
+      void dialog.dismiss();
+    });
+    await page.goto('/#admin');
+    await signInFromLanding(page);
+    const button = page.getByRole('button', { name: 'Remove expired links' });
+    await expect(button).toBeEnabled();
+    await button.tap();
+    await expect.poll(() => confirmation).toContain('Permanently remove ALL expired share links');
+    expect(
+      requests.filter((request) => request.path.endsWith('mythos_admin_cleanup_expired_shares')),
+    ).toHaveLength(0);
+  });
 });
