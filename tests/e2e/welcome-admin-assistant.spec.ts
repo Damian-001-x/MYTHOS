@@ -26,6 +26,14 @@ async function mockService(
   let accountLimit = 10;
   let globalLimit = 100;
   const providers = { gemini: true, openai: true, anthropic: true };
+  const slots: Record<
+    'gemini' | 'openai' | 'anthropic',
+    { has_key: boolean; model: string | null; alternate_model: string | null; updated_at: string | null }
+  > = {
+    gemini: { has_key: false, model: null, alternate_model: null, updated_at: null },
+    openai: { has_key: false, model: null, alternate_model: null, updated_at: null },
+    anthropic: { has_key: false, model: null, alternate_model: null, updated_at: null },
+  };
   const now = '2026-12-21T12:00:00.000Z';
   const sample = createSampleWorkspace();
   await page.route(`${endpoint}/**`, async (route) => {
@@ -68,6 +76,29 @@ async function mockService(
     if (url.pathname === '/auth/v1/recover') return json({});
     if (url.pathname === '/rest/v1/mythos_universes') return json([]);
     if (url.pathname === '/rest/v1/rpc/mythos_is_super_admin') return json(isAdmin);
+    if (url.pathname === '/rest/v1/rpc/mythos_ai_slot_status') return json(slots);
+    if (url.pathname === '/rest/v1/rpc/mythos_admin_save_ai_slot') {
+      if (!isAdmin) return json({ code: '42501', message: 'Administrator access denied' }, 403);
+      const change = body as {
+        p_provider: keyof typeof slots;
+        p_api_key: string | null;
+        p_model: string;
+        p_alternate_model: string | null;
+      };
+      slots[change.p_provider] = {
+        has_key: true,
+        model: change.p_model,
+        alternate_model: change.p_alternate_model,
+        updated_at: now,
+      };
+      return json({ provider: change.p_provider, has_key: true });
+    }
+    if (url.pathname === '/rest/v1/rpc/mythos_admin_remove_ai_slot') {
+      if (!isAdmin) return json({ code: '42501', message: 'Administrator access denied' }, 403);
+      const change = body as { p_provider: keyof typeof slots };
+      slots[change.p_provider] = { has_key: false, model: null, alternate_model: null, updated_at: now };
+      return json(true);
+    }
     if (url.pathname === '/rest/v1/rpc/mythos_admin_overview') {
       if (!isAdmin) return json({ code: '42501', message: 'Administrator access denied' }, 403);
       if (options.adminDelayMs) await new Promise((resolve) => setTimeout(resolve, options.adminDelayMs));
@@ -340,6 +371,59 @@ test('shows server-authorized admin signals, confirms cleanup, and sends only ag
   await page.getByRole('button', { name: 'Pause new AI requests' }).click();
   await expect(page.getByText('New AI requests are paused.', { exact: true }).first()).toBeVisible();
   await expect(page.getByRole('button', { name: 'Resume AI requests' })).toBeVisible();
+});
+
+test('lets the administrator safely add, update and remove write-only AI slots', async ({ page }) => {
+  const requests = await mockService(page, true);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/#admin');
+  await signInFromLanding(page);
+  await expect(page.getByRole('heading', { name: 'AI provider keys' })).toBeVisible();
+  const section = page.getByRole('region', { name: 'AI provider keys' });
+  const gemini = section.locator('details').filter({ hasText: 'Google · primary' });
+  await expect(gemini).toContainText('No in-app key');
+  await gemini.locator('summary').click();
+  await gemini.getByLabel('Gemini API key').fill('test-key-for-browser-only');
+  await gemini.getByLabel('Gemini primary model ID').fill('gemini-example');
+  await gemini.getByLabel('Gemini alternate model ID (optional)').fill('gemini-other');
+  await wcag(page);
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await gemini.getByRole('button', { name: 'Save Gemini slot' }).click();
+  expect(requests.filter((item) => item.path.endsWith('mythos_admin_save_ai_slot'))).toHaveLength(0);
+  page.once('dialog', (dialog) => dialog.accept());
+  await gemini.getByRole('button', { name: 'Save Gemini slot' }).click();
+  await expect(gemini.getByText(/Gemini slot saved/)).toBeVisible();
+  await expect(gemini).toContainText('Key saved');
+  await expect(gemini.getByLabel('Gemini API key (optional replacement)')).toHaveValue('');
+  expect(requests.find((item) => item.path.endsWith('mythos_admin_save_ai_slot'))?.body).toEqual({
+    p_provider: 'gemini',
+    p_api_key: 'test-key-for-browser-only',
+    p_model: 'gemini-example',
+    p_alternate_model: 'gemini-other',
+  });
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain('test-key-for-browser-only');
+  expect(await page.locator('body').innerText()).not.toContain('test-key-for-browser-only');
+  await gemini.getByLabel('Gemini primary model ID').fill('gemini-updated');
+  page.once('dialog', (dialog) => dialog.accept());
+  await gemini.getByRole('button', { name: 'Save Gemini slot' }).click();
+  await expect
+    .poll(() => requests.filter((item) => item.path.endsWith('mythos_admin_save_ai_slot')).length)
+    .toBe(2);
+  expect(requests.filter((item) => item.path.endsWith('mythos_admin_save_ai_slot'))[1].body).toMatchObject({
+    p_provider: 'gemini',
+    p_api_key: null,
+    p_model: 'gemini-updated',
+  });
+  await expect(gemini.getByRole('button', { name: 'Remove Gemini slot' })).toBeEnabled();
+  page.once('dialog', (dialog) => dialog.accept());
+  await gemini.getByRole('button', { name: 'Remove Gemini slot' }).click();
+  await expect(gemini).toContainText('No in-app key');
+  await expect(gemini.getByLabel('Gemini API key')).toHaveValue('');
+  await page.setViewportSize({ width: 320, height: 800 });
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+    .toBe(true);
+  await wcag(page);
 });
 
 test('the light palette remains readable in the authorized admin console and configured assistant', async ({

@@ -33,13 +33,13 @@ import { DraftRecoverySettings } from './DraftRecoverySettings';
 import { AppearanceStudio } from './AppearanceStudio';
 import { LocationHierarchy } from './LocationHierarchy';
 import { SavedViews, type ViewSettings } from './SavedViews';
+import { searchArchiveQuery } from '../lib/advanced-search';
 import type { CloudArchive } from '../hooks/useCloudArchive';
 import type { RecoverableDraft } from '../lib/drafts';
 import {
   displayType,
   entryTypes,
   formatRelative,
-  searchEntries,
   type ArchivePageId,
   type Collection,
   type Entry,
@@ -326,8 +326,12 @@ export function ArchivePage({
         .flatMap((entry) => entry.tags),
     ),
   ].sort();
+  const search = useMemo(
+    () => searchArchiveQuery(workspace.entries, workspace.relationships, query),
+    [workspace.entries, workspace.relationships, query],
+  );
   const results = useMemo(() => {
-    let items = searchEntries(workspace.entries, workspace.relationships, query).filter(
+    let items = search.entries.filter(
       (entry) =>
         (!type || entry.type === type) &&
         (filterType === 'All types' || entry.type === filterType) &&
@@ -343,7 +347,7 @@ export function ArchivePage({
           : b.updatedAt.localeCompare(a.updatedAt),
     );
     return items;
-  }, [workspace.entries, workspace.relationships, query, type, filterType, status, tag, sort, favoritesOnly]);
+  }, [search.entries, type, filterType, status, tag, sort, favoritesOnly]);
   useEffect(() => setPageNumber(1), [query, status, tag, filterType, sort, type, favoritesOnly]);
   const totalPages = Math.max(1, Math.ceil(results.length / 24));
   const safePage = Math.min(pageNumber, totalPages);
@@ -461,6 +465,29 @@ export function ArchivePage({
           </div>
         </div>
       </div>
+      <details className="advanced-search-help">
+        <summary>Advanced search tips</summary>
+        <p>
+          Start a search with <code>? </code> to combine conditions. All conditions must match; put a minus
+          sign before one to exclude it. Use quotes for values with spaces.
+        </p>
+        <p>
+          Examples: <code>? type:Character tag:Starbound -status:Draft</code> or{' '}
+          <code>? field:&quot;Birthplace=Moonhaven&quot; linked:&quot;Astral Compass&quot;</code>.
+        </p>
+        <p>
+          Fields: <code>text:</code>, <code>title:</code>, <code>alias:</code>, <code>tag:</code>,{' '}
+          <code>type:</code>, <code>status:</code>, <code>field:</code>, <code>linked:</code>,{' '}
+          <code>link:</code> (connection type), and <code>has:</code> (image, links, notes, details, aliases,
+          revisions). Tag, type, status, detail label, and connection type match exactly; other values match
+          part of the text. Searches are case-insensitive. Saved views keep the query.
+        </p>
+      </details>
+      {search.error && (
+        <p className="advanced-search-error" role="status">
+          {search.error}
+        </p>
+      )}
       <SavedViews
         views={workspace.savedViews.filter((view) => view.page === page)}
         current={viewSettings}

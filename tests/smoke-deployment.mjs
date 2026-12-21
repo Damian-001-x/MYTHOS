@@ -16,6 +16,9 @@ if (
   );
 }
 const origin = target.origin;
+const verifyEdgeGuard = process.env.MYTHOS_SMOKE_EDGE === '1';
+let edgeOrigin = '';
+let publishableKey = '';
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
 const browser = await chromium.launch(
   executablePath ? { executablePath, args: ['--no-sandbox'] } : undefined,
@@ -37,6 +40,35 @@ try {
   await expect(page.getByRole('heading', { name: 'Welcome, Archivist.' })).toBeVisible({ timeout: 15_000 });
   expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toContain('DM Sans');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+  if (verifyEdgeGuard) {
+    // Intercept a synthetic sign-in before it leaves the browser. This obtains
+    // only the intentionally public Supabase key already shipped by the app;
+    // no account is created and no credentials are sent to the auth service.
+    const authRoute = /\/auth\/v1\/token(?:\?.*)?$/;
+    await page.route(authRoute, async (route) => {
+      const url = new URL(route.request().url());
+      const key = route.request().headers().apikey || '';
+      if (
+        url.protocol === 'https:' &&
+        url.hostname.endsWith('.supabase.co') &&
+        key.startsWith('sb_publishable_')
+      ) {
+        edgeOrigin = url.origin;
+        publishableKey = key;
+      }
+      await route.fulfill({
+        status: 400,
+        contentType: 'application/json',
+        body: '{"error":"synthetic sign-in stopped"}',
+      });
+    });
+    await page.getByLabel('Email address').fill('smoke-test@example.invalid');
+    await page.getByLabel('Password', { exact: true }).fill('synthetic-password-not-sent');
+    await page.getByRole('button', { name: 'Enter the Codex' }).click();
+    await expect.poll(() => Boolean(edgeOrigin && publishableKey)).toBe(true);
+    await page.unroute(authRoute);
+  }
 
   const image = await context.request.get(`${origin}/images/realm-hero.webp`);
   expect(image.status()).toBe(200);
@@ -94,6 +126,20 @@ try {
     const unsupported = await api.delete(`${origin}/api/assistant`);
     expect(unsupported.status()).toBe(405);
     expect(unsupported.headers().allow).toBe('GET, POST');
+    if (verifyEdgeGuard) {
+      // A publishable key alone is not a user session. The function must reach
+      // its own guard and reject the anonymous caller before any quota or AI use.
+      const edge = await api.post(`${edgeOrigin}/functions/v1/mythos-ai`, {
+        headers: { apikey: publishableKey },
+        data: {},
+      });
+      expect(edge.status()).toBe(401);
+      expect(await edge.json()).toEqual({ error: 'Sign in to use the assistant.' });
+      const wrongMethod = await api.get(`${edgeOrigin}/functions/v1/mythos-ai`, {
+        headers: { apikey: publishableKey },
+      });
+      expect(wrongMethod.status()).toBe(405);
+    }
   } finally {
     await api.dispose();
   }

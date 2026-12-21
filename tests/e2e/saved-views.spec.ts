@@ -82,6 +82,46 @@ test('saves, restores, updates, deletes, and backs up a named filtered view', as
   await expect(page.getByLabel('Search All entries')).toHaveValue('Elowen');
 });
 
+test('combines advanced search conditions and preserves the query in a saved view', async ({ page }) => {
+  const query = '? type:Character tag:Starbound -status:Draft linked:"Astral Compass"';
+  await page.getByText('Advanced search tips').click();
+  await expect(page.getByText(/All conditions must match/)).toBeVisible();
+  await page.getByLabel('Search All entries').fill(query);
+  await expect(page.locator('.entry-card-main')).toHaveCount(1);
+  await expect(page.getByRole('heading', { name: 'Elowen Veyr' })).toBeVisible();
+  let views = page.getByRole('region', { name: 'Saved views' });
+  await views.getByRole('button', { name: 'Save current view' }).click();
+  await views.getByRole('textbox', { name: 'Name for saved view' }).fill('Connected cast');
+  await views.getByRole('button', { name: 'Save view', exact: true }).click();
+  await expect(views.getByText('Using “Connected cast”.')).toBeVisible();
+  await page.getByLabel('Search All entries').fill('? unknown:value');
+  await expect(page.getByRole('status').filter({ hasText: 'Unknown search field' })).toBeVisible();
+  await expect(page.locator('.entry-card-main')).toHaveCount(0);
+  await views.getByRole('button', { name: 'Restore view' }).click();
+  await expect(page.getByLabel('Search All entries')).toHaveValue(query);
+  await page.reload();
+  views = page.getByRole('region', { name: 'Saved views' });
+  await views
+    .getByRole('combobox', { name: 'Saved view for this page' })
+    .selectOption({ label: 'Connected cast' });
+  await expect(page.getByLabel('Search All entries')).toHaveValue(query);
+  await expect(page.locator('.entry-card-main')).toHaveCount(1);
+  const saved = await page.evaluate(
+    (key) => JSON.parse(localStorage.getItem(key)!).savedViews[0].query,
+    archiveKey,
+  );
+  expect(saved).toBe(query);
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.getByText('Advanced search tips').click();
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(
+    results.violations.map(({ id, nodes }) => ({ id, targets: nodes.map((node) => node.target) })),
+  ).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
 test('upgrades a schema-two archive and retains a saved tag even after it disappears', async ({ page }) => {
   await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), archiveKey)).not.toBeNull();
   await page.evaluate((key) => {

@@ -4,6 +4,7 @@ import {
   generateSuggestion,
   isProfile,
   selectedConfiguration,
+  validModel,
 } from '../server/assistant-providers.js';
 
 // This endpoint has no archive or administrative write capability. Only a
@@ -15,20 +16,92 @@ function reply(res, status, message) {
   return res.status(status).json({ error: message });
 }
 
+const providers = ['gemini', 'openai', 'anthropic'];
+
 function validPolicy(policy) {
+  if (
+    !policy ||
+    typeof policy !== 'object' ||
+    typeof policy.ai_enabled !== 'boolean' ||
+    !Number.isInteger(policy.account_limit) ||
+    policy.account_limit < 1 ||
+    policy.account_limit > 10 ||
+    !Number.isInteger(policy.global_limit) ||
+    policy.global_limit < 1 ||
+    policy.global_limit > 100 ||
+    !policy.providers ||
+    !providers.every((provider) => typeof policy.providers[provider] === 'boolean')
+  )
+    return false;
+  // An older database has no slots and continues to use environment config.
+  if (policy.slots === undefined) return true;
   return (
-    policy &&
-    typeof policy === 'object' &&
-    typeof policy.ai_enabled === 'boolean' &&
-    Number.isInteger(policy.account_limit) &&
-    policy.account_limit >= 1 &&
-    policy.account_limit <= 10 &&
-    Number.isInteger(policy.global_limit) &&
-    policy.global_limit >= 1 &&
-    policy.global_limit <= 100 &&
-    policy.providers &&
-    ['gemini', 'openai', 'anthropic'].every((provider) => typeof policy.providers[provider] === 'boolean')
+    policy.slots &&
+    typeof policy.slots === 'object' &&
+    providers.every((provider) => {
+      const slot = policy.slots[provider];
+      if (!slot || typeof slot.has_key !== 'boolean') return false;
+      if (!slot.has_key) return slot.model === null && slot.alternate_model === null;
+      return (
+        validModel(provider, slot.model) &&
+        (slot.alternate_model === null ||
+          (provider === 'gemini' && validModel(provider, slot.alternate_model)))
+      );
+    })
   );
+}
+
+const edgeErrors = new Set([
+  'Your session is no longer valid. Please sign in again.',
+  'A confirmed account and available AI access are required.',
+  'The daily AI request limit has been reached.',
+  'AI requests are currently paused by the administrator.',
+  'This AI provider is currently paused by the administrator.',
+  'This AI model is not configured on the server yet.',
+  'The assistant is unavailable right now. Please try again later.',
+]);
+
+async function requestVaultAssistant(origin, publicKey, token, body) {
+  const response = await fetch(`${origin}/functions/v1/mythos-ai`, {
+    method: 'POST',
+    headers: {
+      apikey: publicKey,
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body),
+    redirect: 'error',
+    signal: AbortSignal.timeout(35_000),
+  });
+  const payload = await response.json();
+  if (!response.ok) {
+    const status = [401, 403, 429, 503].includes(response.status) ? response.status : 502;
+    const error = edgeErrors.has(payload?.error)
+      ? payload.error
+      : 'The assistant is unavailable right now. Please try again later.';
+    return { status, payload: { error } };
+  }
+  if (
+    typeof payload?.answer !== 'string' ||
+    !payload.answer.trim() ||
+    payload.answer.length > 12_000 ||
+    payload.profile !== body.profile ||
+    typeof payload.model !== 'string' ||
+    payload.model.length > 100 ||
+    !Number.isInteger(payload.remaining) ||
+    payload.remaining < 0 ||
+    payload.remaining > 9
+  )
+    throw new Error('Invalid worker response');
+  return {
+    status: 200,
+    payload: {
+      answer: payload.answer,
+      remaining: payload.remaining,
+      profile: payload.profile,
+      model: payload.model,
+    },
+  };
 }
 
 export default async function handler(req, res) {
@@ -100,10 +173,11 @@ export default async function handler(req, res) {
     if (authError || !data.user)
       return reply(res, 401, 'Your session is no longer valid. Please sign in again.');
 
+    const { data: policy, error: policyError } = await client.rpc('mythos_ai_availability');
+    if (policyError) return reply(res, 403, 'A confirmed account is required to check AI availability.');
+    if (!validPolicy(policy)) return reply(res, 503, 'AI availability is temporarily unavailable.');
+
     if (req.method === 'GET') {
-      const { data: policy, error: policyError } = await client.rpc('mythos_ai_availability');
-      if (policyError) return reply(res, 403, 'A confirmed account is required to check AI availability.');
-      if (!validPolicy(policy)) return reply(res, 503, 'AI availability is temporarily unavailable.');
       // This reports configuration and policy only. It makes no provider call
       // and does not assert that credentials, billing, or provider uptime work.
       return res.status(200).json({
@@ -114,8 +188,14 @@ export default async function handler(req, res) {
       });
     }
 
-    const config = selectedConfiguration(body.profile);
+    const config = selectedConfiguration(body.profile, policy.slots);
     if (!config) return reply(res, 503, 'This AI model is not configured on the server yet.');
+    if (config.source === 'vault') {
+      // The worker repeats authentication, policy, and quota checks and never
+      // returns the stored key. Never fall back if the selected worker fails.
+      const result = await requestVaultAssistant(url.origin, publicKey, token, body);
+      return res.status(result.status).json(result.payload);
+    }
     const { data: quota, error: quotaError } = await client.rpc('mythos_claim_ai_request_for_provider', {
       p_provider: config.provider,
     });
@@ -135,10 +215,13 @@ export default async function handler(req, res) {
       if (quotaError.code === 'P0001') return reply(res, 429, 'The daily AI request limit has been reached.');
       return reply(res, 403, 'A confirmed account and available AI access are required.');
     }
+    if (!Number.isInteger(quota?.remaining) || quota.remaining < 0 || quota.remaining > 9) {
+      return reply(res, 503, 'The assistant is unavailable right now. Please try again later.');
+    }
     const answer = await generateSuggestion(config, body.question, body.context);
     return res.status(200).json({
       answer,
-      remaining: Number.isInteger(quota?.remaining) ? quota.remaining : null,
+      remaining: quota.remaining,
       profile: body.profile,
       model: config.model,
     });

@@ -16,6 +16,7 @@ const profileSchema = z.object({
   configured: z.boolean(),
   enabled: z.boolean(),
   model: z.string().max(100).nullable(),
+  source: z.enum(['vault', 'environment']).nullable().optional(),
 });
 const availabilitySchema = z
   .object({

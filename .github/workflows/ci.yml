@@ -26,4 +26,6 @@ jobs:
       - run: npm run test:e2e
       - name: Smoke-test the live deployment (opt-in)
         if: github.event_name == 'push' && contains(github.event.head_commit.message, '[live-smoke]')
+        env:
+          MYTHOS_SMOKE_EDGE: '1'
         run: npm run smoke:deployment

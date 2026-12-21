@@ -307,7 +307,7 @@ export function AdminPage({ cloud, access }: { cloud: CloudArchive; access: Acce
                   </div>
                 )}
                 {visibleAccounts.length ? (
-                  <div className="admin-table-wrap">
+                  <div className="admin-table-wrap" role="region" aria-label="Recent accounts" tabIndex={0}>
                     <table className="admin-table">
                       <thead>
                         <tr>
@@ -491,7 +491,10 @@ export function AdminPage({ cloud, access }: { cloud: CloudArchive; access: Acce
                                   : action.action === 'enable_ai_provider' ||
                                       action.action === 'disable_ai_provider'
                                     ? `${action.action === 'enable_ai_provider' ? 'Enabled' : 'Paused'} ${action.details.provider ?? 'AI provider'}`
-                                    : 'Administrative action'}
+                                    : action.action === 'configure_ai_slot' ||
+                                        action.action === 'remove_ai_slot'
+                                      ? `${action.action === 'configure_ai_slot' ? 'Configured' : 'Removed'} ${action.details.provider ?? 'AI provider'} slot`
+                                      : 'Administrative action'}
                         </strong>
                         <span>{dateLabel(action.created_at)}</span>
                       </li>

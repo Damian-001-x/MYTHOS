@@ -158,7 +158,7 @@ describe('multi-model AI server endpoint', () => {
       await handler(request(), res);
       expect(res.code).toBe(503);
     }
-    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalledWith('mythos_claim_ai_request_for_provider', expect.anything());
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -173,10 +173,28 @@ describe('multi-model AI server endpoint', () => {
       ['AI requests are paused by the administrator', 503],
       ['AI provider is paused by the administrator', 503],
     ] as const) {
-      mocks.rpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message } });
+      mocks.rpc.mockImplementation(async (name: string) =>
+        name === 'mythos_ai_availability'
+          ? { data: policy, error: null }
+          : { data: null, error: { code: 'P0001', message } },
+      );
       res = response();
       await handler(request(), res);
       expect(res.code).toBe(code);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('fails closed if the quota claim returns a malformed success', async () => {
+    for (const remaining of [null, -1, 10, '9']) {
+      mocks.rpc.mockImplementation(async (name: string) =>
+        name === 'mythos_ai_availability'
+          ? { data: policy, error: null }
+          : { data: { remaining }, error: null },
+      );
+      const res = response();
+      await handler(request(), res);
+      expect(res.code).toBe(503);
     }
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -225,6 +243,7 @@ describe('multi-model AI server endpoint', () => {
       expect(fetch).toHaveBeenCalledTimes(1);
       const [url, options] = vi.mocked(fetch).mock.calls[0];
       expect(url).toBe(expectedUrl);
+      expect((options as RequestInit).redirect).toBe('error');
       const payload = JSON.parse((options as RequestInit).body as string);
       const sent =
         provider === 'gemini'
@@ -243,6 +262,83 @@ describe('multi-model AI server endpoint', () => {
       expect(JSON.stringify(res.body)).not.toMatch(/server-only-key|valid-user-token|private thought/);
     },
   );
+
+  it('prioritizes Vault slots, never falls back to environment for an unconfigured alternate, and forwards no key', async () => {
+    const storedPolicy = {
+      ...policy,
+      slots: {
+        gemini: { has_key: true, model: 'gemini-vault', alternate_model: null },
+        openai: { has_key: false, model: null, alternate_model: null },
+        anthropic: { has_key: false, model: null, alternate_model: null },
+      },
+    };
+    mocks.rpc.mockResolvedValue({ data: storedPolicy, error: null });
+    let res = response();
+    await handler(request({ method: 'GET' }), res);
+    expect(res.body.profiles).toMatchObject([
+      { id: 'gemini-primary', configured: true, model: 'gemini-vault', source: 'vault' },
+      { id: 'gemini-alternate', configured: false, model: null, source: 'vault' },
+      { id: 'openai', configured: true, source: 'environment' },
+      { id: 'anthropic', configured: true, source: 'environment' },
+    ]);
+    res = response();
+    await handler(
+      request({ body: { question: 'hello', context: '', consent: true, profile: 'gemini-alternate' } }),
+      res,
+    );
+    expect(res.code).toBe(503);
+    expect(fetch).not.toHaveBeenCalled();
+
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        answer: 'A vaulted response',
+        remaining: 8,
+        profile: 'gemini-primary',
+        model: 'gemini-vault',
+      }),
+    } as Response);
+    res = response();
+    await handler(request(), res);
+    expect(res.code).toBe(200);
+    expect(res.body).toMatchObject({ answer: 'A vaulted response', model: 'gemini-vault', remaining: 8 });
+    expect(mocks.rpc).not.toHaveBeenCalledWith('mythos_claim_ai_request_for_provider', expect.anything());
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url, options] = vi.mocked(fetch).mock.calls[0];
+    expect(url).toBe('https://example.supabase.co/functions/v1/mythos-ai');
+    expect((options as RequestInit).headers).toMatchObject({ Authorization: 'Bearer valid-user-token' });
+    expect((options as RequestInit).redirect).toBe('error');
+    expect((options as RequestInit).body).not.toContain('server-only-key');
+    expect(JSON.stringify(res.body)).not.toMatch(/server-only-key|valid-user-token/);
+  });
+
+  it('fails closed for malformed slots and worker errors without environment fallback', async () => {
+    const slots = {
+      gemini: { has_key: true, model: 'gemini-vault', alternate_model: null },
+      openai: { has_key: false, model: null, alternate_model: null },
+      anthropic: { has_key: false, model: null, alternate_model: null },
+    };
+    mocks.rpc.mockResolvedValue({
+      data: { ...policy, slots: { ...slots, gemini: { ...slots.gemini, model: '../unsafe' } } },
+      error: null,
+    });
+    let res = response();
+    await handler(request(), res);
+    expect(res.code).toBe(503);
+    expect(fetch).not.toHaveBeenCalled();
+    mocks.rpc.mockResolvedValue({ data: { ...policy, slots }, error: null });
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      json: async () => ({ error: 'secret provider detail' }),
+    } as Response);
+    res = response();
+    await handler(request(), res);
+    expect(res.code).toBe(502);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(res.body)).not.toMatch(/secret provider detail|server-only-key/);
+  });
 
   it('does not relay provider errors or automatically try another provider', async () => {
     vi.mocked(fetch).mockResolvedValueOnce({

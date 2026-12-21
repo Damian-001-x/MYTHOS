@@ -23,7 +23,7 @@ describe('multi-provider administration and AI limits', () => {
   beforeAll(async () => {
     db = new PGlite();
     await db.exec(`
-      create role anon; create role authenticated; create schema auth;
+      create role anon; create role authenticated; create role service_role; create schema auth;
       create table auth.users (
         id uuid primary key, email text, email_confirmed_at timestamptz,
         banned_until timestamptz, created_at timestamptz default now(), last_sign_in_at timestamptz

@@ -45,6 +45,52 @@ const adminOverviewSchema = z.object({
 });
 export type AdminOverview = z.infer<typeof adminOverviewSchema>;
 
+const slotSchema = z.object({
+  has_key: z.boolean(),
+  model: z.string().max(100).nullable(),
+  alternate_model: z.string().max(100).nullable(),
+  updated_at: z.string().max(64).nullable(),
+});
+const slotsSchema = z.object({ gemini: slotSchema, openai: slotSchema, anthropic: slotSchema });
+export type AiSlotStatus = z.infer<typeof slotSchema>;
+export type AiSlots = z.infer<typeof slotsSchema>;
+
+export async function readAiSlots(): Promise<AiSlots> {
+  if (!cloudClient) throw new Error('Cloud services are not configured.');
+  const { data, error } = await cloudClient.rpc('mythos_ai_slot_status');
+  if (error) throw new Error('Could not load provider slots. The database may need an update.');
+  const parsed = slotsSchema.safeParse(data);
+  if (!parsed.success) throw new Error('Provider slot status could not be verified.');
+  return parsed.data;
+}
+
+export async function saveAiSlot(
+  provider: AiProvider,
+  apiKey: string | null,
+  model: string,
+  alternateModel: string | null,
+): Promise<void> {
+  if (!cloudClient) throw new Error('Cloud services are not configured.');
+  const { data, error } = await cloudClient.rpc('mythos_admin_save_ai_slot', {
+    p_provider: provider,
+    p_api_key: apiKey,
+    p_model: model,
+    p_alternate_model: alternateModel,
+  });
+  // Never display raw database errors: an upstream error could contain input.
+  if (error || data?.provider !== provider || data?.has_key !== true) {
+    throw new Error('Could not save the provider slot. Check the model and your administrator access.');
+  }
+}
+
+export async function removeAiSlot(provider: AiProvider): Promise<void> {
+  if (!cloudClient) throw new Error('Cloud services are not configured.');
+  const { data, error } = await cloudClient.rpc('mythos_admin_remove_ai_slot', { p_provider: provider });
+  if (error || typeof data !== 'boolean') {
+    throw new Error('Could not remove the provider slot. Check your administrator access.');
+  }
+}
+
 export async function checkAdminAccess(): Promise<boolean> {
   if (!cloudClient) return false;
   const { data, error } = await cloudClient.rpc('mythos_is_super_admin');

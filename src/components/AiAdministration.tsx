@@ -3,6 +3,7 @@ import { BarChart3, Cpu, SlidersHorizontal } from 'lucide-react';
 import type { CloudArchive } from '../hooks/useCloudArchive';
 import { setAiLimits, setAiProviderEnabled, type AdminOverview } from '../lib/admin';
 import { aiProfiles, getAssistantAvailability, type AiAvailability, type AiProvider } from '../lib/assistant';
+import { AiKeySlots } from './AiKeySlots';
 
 const providers: { id: AiProvider; name: string; note: string }[] = [
   { id: 'gemini', name: 'Gemini', note: 'Primary and alternate Google models' },
@@ -163,7 +164,7 @@ export function AiAdministration({
                           ? configured
                               .map(
                                 (profile) =>
-                                  `${aiProfiles.find((item) => item.id === profile.id)?.subtitle}: ${profile.model}`,
+                                  `${aiProfiles.find((item) => item.id === profile.id)?.subtitle}: ${profile.model}${profile.source ? ` (${profile.source === 'vault' ? 'in-app slot' : 'environment'})` : ''}`,
                               )
                               .join(' · ')
                           : 'No server model configured')}
@@ -182,10 +183,11 @@ export function AiAdministration({
           })}
         </div>
         <p className="assistant-note">
-          Configuration does not verify credentials, billing, or provider uptime. Provider keys are never
-          displayed here.
+          Configuration does not verify credentials, billing, or provider uptime. Saved provider keys cannot
+          be displayed.
         </p>
       </section>
+      <AiKeySlots accountId={sessionId} refreshVersion={refreshVersion} onRefresh={onRefresh} />
       <section className="settings-card ai-admin-card" aria-labelledby="admin-limits">
         <div className="settings-title">
           <span className="settings-icon">
