@@ -1,7 +1,24 @@
 import { openLocalArchive } from './helpers';
 import { Buffer } from 'node:buffer';
 import { readFile } from 'node:fs/promises';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+
+async function largePng(page: Page): Promise<Buffer> {
+  const base64 = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 2200;
+    canvas.height = 200;
+    const context = canvas.getContext('2d')!;
+    const pixels = context.createImageData(canvas.width, canvas.height);
+    for (let offset = 0; offset < pixels.data.length; offset += 65_536) {
+      crypto.getRandomValues(pixels.data.subarray(offset, Math.min(offset + 65_536, pixels.data.length)));
+    }
+    for (let offset = 3; offset < pixels.data.length; offset += 4) pixels.data[offset] = 255;
+    context.putImageData(pixels, 0, 0);
+    return canvas.toDataURL('image/png').split(',')[1];
+  });
+  return Buffer.from(base64, 'base64');
+}
 
 test.beforeEach(async ({ page }) => {
   page.on('dialog', (dialog) => dialog.accept());
@@ -318,8 +335,12 @@ test('validates local cover images and keeps them in backups', async ({ page }) 
   const editor = page.getByRole('dialog');
   await editor.getByLabel(/Entry name/).fill('The illustrated record');
   const file = editor.getByLabel('Upload cover image');
-  await file.setInputFiles({ name: 'too-large.png', mimeType: 'image/png', buffer: Buffer.alloc(1_000_001) });
-  await expect(editor.getByRole('alert')).toContainText('1 MB or less');
+  await file.setInputFiles({
+    name: 'too-large.png',
+    mimeType: 'image/png',
+    buffer: Buffer.alloc(10_000_001),
+  });
+  await expect(editor.getByRole('alert')).toContainText('10 MB or less');
   await file.setInputFiles({
     name: 'not-a-png.png',
     mimeType: 'image/png',
@@ -351,4 +372,153 @@ test('validates local cover images and keeps them in backups', async ({ page }) 
   expect(
     exported.entries.find((item: { title: string }) => item.title === 'The illustrated record').image,
   ).toBe(entry.image);
+});
+
+test('optimizes a large cover locally, preserves other drafts during processing, and keeps the stored result', async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  const large = await largePng(page);
+  expect(large.length).toBeGreaterThan(1_000_000);
+  expect(large.length).toBeLessThan(10_000_000);
+  const originalBytes = Buffer.from(large);
+  await page.getByRole('button', { name: 'New entry', exact: true }).first().click();
+  const editor = page.getByRole('dialog');
+  await editor.getByLabel(/Entry name/).fill('Locally optimized cover');
+  const file = editor.getByLabel('Upload cover image');
+  const pixel = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Xf1QAAAAASUVORK5CYII=',
+    'base64',
+  );
+  await file.setInputFiles({ name: 'original.png', mimeType: 'image/png', buffer: pixel });
+  const preview = editor.getByAltText('Selected cover preview');
+  await expect(preview).toHaveAttribute('src', `data:image/png;base64,${pixel.toString('base64')}`);
+
+  page.removeAllListeners('dialog');
+  let warning = '';
+  page.once('dialog', async (dialog) => {
+    warning = dialog.message();
+    await dialog.dismiss();
+  });
+  await file.setInputFiles({ name: 'large.png', mimeType: 'image/png', buffer: large });
+  await expect(editor.getByText('Image unchanged.')).toBeVisible();
+  expect(warning).toContain('animation becomes a still image');
+  await expect(preview).toHaveAttribute('src', `data:image/png;base64,${pixel.toString('base64')}`);
+
+  // Hold the decoder open so pagehide can verify that unrelated text and the
+  // previous cover remain recoverable while optimization is in progress.
+  await page.evaluate(() => {
+    const native = window.createImageBitmap.bind(window);
+    window.createImageBitmap = ((source: ImageBitmapSource, options?: ImageBitmapOptions) =>
+      new Promise<ImageBitmap>((resolve, reject) => {
+        (window as Window & { releaseCoverDecode?: () => void }).releaseCoverDecode = () => {
+          native(source, options).then(resolve, reject);
+        };
+      })) as typeof window.createImageBitmap;
+  });
+  page.once('dialog', (dialog) => dialog.accept());
+  await file.setInputFiles({ name: 'large.png', mimeType: 'image/png', buffer: large });
+  await expect(editor.getByRole('button', { name: 'Loading image…' }).first()).toBeDisabled();
+  await page.waitForFunction(
+    () => typeof (window as Window & { releaseCoverDecode?: () => void }).releaseCoverDecode === 'function',
+  );
+  await editor.getByLabel(/Story & notes/).fill('Draft text survives the pending cover.');
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  const pendingDraft = await page.evaluate(() => {
+    const key = Object.keys(localStorage).find((item) => item.startsWith('mythos-codex.editor-draft.v1.'))!;
+    return JSON.parse(localStorage.getItem(key)!);
+  });
+  expect(pendingDraft.form.body).toBe('Draft text survives the pending cover.');
+  expect(pendingDraft.form.image).toBe(`data:image/png;base64,${pixel.toString('base64')}`);
+
+  await page.evaluate(() => (window as Window & { releaseCoverDecode: () => void }).releaseCoverDecode());
+  await expect(editor.getByText(/Optimized locally to/)).toBeVisible({ timeout: 30_000 });
+  const optimized = (await preview.getAttribute('src'))!;
+  expect(optimized).toMatch(/^data:image\/(webp|png);base64,/);
+  expect(Buffer.from(optimized.split(',')[1], 'base64').length).toBeLessThanOrEqual(1_000_000);
+  expect(optimized.length).toBeLessThan(1_600_000);
+  await preview.evaluate((image: HTMLImageElement) => image.decode());
+  expect(
+    await preview.evaluate((image: HTMLImageElement) => Math.max(image.naturalWidth, image.naturalHeight)),
+  ).toBeLessThanOrEqual(2048);
+  expect(large.equals(originalBytes)).toBe(true);
+  await expect
+    .poll(async () =>
+      page.evaluate(() => {
+        const key = Object.keys(localStorage).find((item) =>
+          item.startsWith('mythos-codex.editor-draft.v1.'),
+        )!;
+        return JSON.parse(localStorage.getItem(key)!).form.image;
+      }),
+    )
+    .toBe(optimized);
+  await editor.getByRole('button', { name: 'Create entry' }).click();
+  await expect(page.getByRole('dialog').locator('.detail-cover img')).toHaveAttribute('src', optimized);
+  const saved = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem('mythos-codex.workspace.v1')!).entries.find(
+      (item: { title: string }) => item.title === 'Locally optimized cover',
+    ),
+  );
+  expect(saved.image).toBe(optimized);
+  expect(saved.body).toBe('Draft text survives the pending cover.');
+});
+
+test('warns before flattening a large animated GIF and supports browsers without a WebP encoder', async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  // Two real 2x2 frames, with a large valid GIF comment extension so the
+  // encoded file exercises the over-1-MB path without a binary fixture.
+  const gif = Buffer.from(
+    'R0lGODlhAgACAPAAAP8AAAAAACH5BAAAAAAAIf8LTkVUU0NBUEUyLjADAQAAACwAAAAAAgACAAACAoRRACH5BAAAAAAALAAAAAACAAIAgAAA/wAAAAIChFEAOw==',
+    'base64',
+  );
+  const commentBlocks: Buffer[] = [];
+  for (let index = 0; index < 4000; index += 1) commentBlocks.push(Buffer.from([255]), Buffer.alloc(255, 65));
+  const animated = Buffer.concat([
+    gif.subarray(0, -1),
+    Buffer.from([0x21, 0xfe]),
+    ...commentBlocks,
+    Buffer.from([0, 0x3b]),
+  ]);
+  expect(animated.length).toBeGreaterThan(1_000_000);
+  await page.getByRole('button', { name: 'New entry', exact: true }).first().click();
+  const editor = page.getByRole('dialog');
+  await editor.getByLabel(/Entry name/).fill('Animated cover');
+  await page.evaluate(() => {
+    const original = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (callback, type, quality) {
+      return original.call(this, callback, type === 'image/webp' ? 'image/png' : type, quality);
+    };
+  });
+  page.removeAllListeners('dialog');
+  let warning = '';
+  page.once('dialog', async (dialog) => {
+    warning = dialog.message();
+    await dialog.accept();
+  });
+  await editor
+    .getByLabel('Upload cover image')
+    .setInputFiles({ name: 'animated.gif', mimeType: 'image/gif', buffer: animated });
+  await expect(editor.getByText(/Optimized locally to/)).toBeVisible({ timeout: 30_000 });
+  expect(warning).toContain('animation becomes a still image');
+  const preview = editor.getByAltText('Selected cover preview');
+  await expect(preview).toHaveAttribute('src', /^data:image\/png;base64,/);
+  await preview.evaluate((image: HTMLImageElement) => image.decode());
+  const rgba = await preview.evaluate((image: HTMLImageElement) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const context = canvas.getContext('2d')!;
+    context.drawImage(image, 0, 0);
+    return Array.from(context.getImageData(0, 0, 1, 1).data);
+  });
+  expect(rgba[0]).toBeGreaterThan(200);
+  expect(rgba[1]).toBeLessThan(50);
+  expect(rgba[2]).toBeLessThan(50);
+  await editor.getByRole('button', { name: 'Create entry' }).click();
+  await expect(page.getByRole('dialog').locator('.detail-cover img')).toHaveAttribute(
+    'src',
+    /^data:image\/png;base64,/,
+  );
 });

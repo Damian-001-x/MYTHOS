@@ -1,5 +1,12 @@
 import { definitions, isProfile, validModel } from '../supabase/functions/_shared/assistant-core.js';
-export { generateSuggestion, isProfile, validModel } from '../supabase/functions/_shared/assistant-core.js';
+export {
+  generateSuggestion,
+  isProfile,
+  providerErrorMessages,
+  safeProviderFailure,
+  validModel,
+  workerErrorMessages,
+} from '../supabase/functions/_shared/assistant-core.js';
 
 // Server environment values stay here; the Edge worker never imports them.
 export function selectedConfiguration(id, slots) {

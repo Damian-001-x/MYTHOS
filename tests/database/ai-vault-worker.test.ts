@@ -106,6 +106,40 @@ describe('Vault-backed AI worker', () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
+  it('distinguishes worker configuration, auth, database, and slot failures without exposing details', async () => {
+    let response = await createHandler({ ...env, serviceKey: '' })(makeRequest());
+    expect(response.status).toBe(503);
+    expect((await response.json()).error).toContain('worker is not configured');
+    expect(fetch).not.toHaveBeenCalled();
+
+    vi.mocked(fetch).mockRejectedValueOnce(new Error('private auth failure'));
+    response = await createHandler(env)(makeRequest());
+    expect(response.status).toBe(502);
+    expect((await response.json()).error).toContain('account service');
+
+    vi.mocked(fetch).mockClear();
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(mockReply({ id: 'user-id' }))
+      .mockRejectedValueOnce(new Error('private database failure'));
+    response = await createHandler(env)(makeRequest());
+    expect(response.status).toBe(502);
+    const databaseError = await response.json();
+    expect(databaseError.error).toContain('could not reach the database');
+    expect(JSON.stringify(databaseError)).not.toMatch(/private|sb_secret_example|user-token/);
+
+    vi.mocked(fetch).mockClear();
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(mockReply({ id: 'user-id' }))
+      .mockResolvedValueOnce(mockReply(policy))
+      .mockResolvedValueOnce(mockReply({ remaining: 8 }))
+      .mockResolvedValueOnce(mockReply({ error: 'private service detail' }, 403));
+    response = await createHandler(env)(makeRequest());
+    expect(response.status).toBe(503);
+    const slotError = await response.json();
+    expect(slotError.error).toContain('configuration changed or could not be read');
+    expect(JSON.stringify(slotError)).not.toMatch(/private|sb_secret_example|user-token/);
+  });
+
   it('uses the server-only key after a successful quota claim and returns no credentials', async () => {
     const response = await createHandler(env)(makeRequest());
     expect(response.status).toBe(200);
@@ -164,8 +198,35 @@ describe('Vault-backed AI worker', () => {
       )
       .mockResolvedValueOnce(mockReply({ error: 'secret provider detail' }, 500));
     const response = await createHandler(env)(makeRequest());
-    expect(response.status).toBe(502);
+    expect(response.status).toBe(503);
     expect(fetch).toHaveBeenCalledTimes(5);
     expect(JSON.stringify(await response.json())).not.toMatch(/private-provider-key|secret provider detail/);
   });
+
+  it.each([
+    [400, 502, /check the model, API key, access, and billing/],
+    [429, 429, /rate or usage limit/],
+    [503, 503, /temporarily unavailable/],
+    [504, 504, /took too long/],
+  ])(
+    'classifies provider HTTP %s without reading or forwarding the response body',
+    async (providerStatus, status, message) => {
+      const json = vi.fn().mockResolvedValue({ error: 'secret provider detail' });
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(mockReply({ id: 'user-id' }))
+        .mockResolvedValueOnce(mockReply(policy))
+        .mockResolvedValueOnce(mockReply({ remaining: 8 }))
+        .mockResolvedValueOnce(
+          mockReply({ provider: 'gemini', model: 'gemini-example', key: 'private-provider-key' }),
+        )
+        .mockResolvedValueOnce({ ok: false, status: providerStatus, json } as unknown as Response);
+      const response = await createHandler(env)(makeRequest());
+      const result = await response.json();
+      expect(response.status).toBe(status);
+      expect(result.error).toMatch(message);
+      expect(json).not.toHaveBeenCalled();
+      expect(fetch).toHaveBeenCalledTimes(5);
+      expect(JSON.stringify(result)).not.toMatch(/private-provider-key|secret provider detail|user-token/);
+    },
+  );
 });

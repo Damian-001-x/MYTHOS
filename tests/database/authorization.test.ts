@@ -550,6 +550,27 @@ describe('isolated cloud archive SQL', () => {
     cloudId = restored.id;
     revision = restored.revision;
   });
+  it('accepts a cover at the optimized binary limit through archive validation and cloud save', async () => {
+    await actAs(owner);
+    const workspace = structuredClone(archive);
+    // Validation checks the supported data-URL envelope and encoded length;
+    // browser tests separately exercise real image encoding and decoding.
+    const image = `data:image/webp;base64,${Buffer.alloc(1_000_000).toString('base64')}`;
+    workspace.entries[0].image = image;
+    expect(image.length).toBeLessThan(1_600_000);
+    expect(workspaceSchema.safeParse(workspace).success).toBe(true);
+    const created = await save(null, null, workspace);
+    const read = await db.query<{ result: { workspace: typeof archive } }>(
+      'select public.mythos_read_universe($1::uuid) as result',
+      [created.id],
+    );
+    expect(read.rows[0].result.workspace.entries[0].image).toBe(image);
+    await db.query('select public.mythos_delete_universe($1::uuid, $2::bigint)', [
+      created.id,
+      created.revision,
+    ]);
+  }, 20_000);
+
   it('only deletes an owned universe at the expected revision', async () => {
     await actAs(other);
     await expect(

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ getUser: vi.fn(), rpc: vi.fn(), createClient: vi.fn() }));
 vi.mock('@supabase/supabase-js', () => ({ createClient: mocks.createClient }));
 import handler from '../../api/assistant.js';
+import { createHandler as createWorker } from '../../supabase/functions/mythos-ai/index.js';
 import { assistantInstruction } from '../../src/lib/assistant-instruction';
 
 function response() {
@@ -344,6 +345,7 @@ describe('multi-model AI server endpoint', () => {
     res = response();
     await handler(request(), res);
     expect(res.code).toBe(502);
+    expect(res.body.error).toContain('worker could not complete');
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(res.body)).not.toMatch(/secret provider detail|server-only-key/);
     vi.mocked(fetch).mockResolvedValueOnce({
@@ -362,6 +364,105 @@ describe('multi-model AI server endpoint', () => {
     expect(JSON.stringify(res.body)).not.toContain('Unexpected model');
   });
 
+  it.each([
+    [422, 'The AI provider declined this request. Try rephrasing it.'],
+    [
+      429,
+      'The AI provider reached a rate or usage limit. Try later or ask an administrator to check provider quota and billing.',
+    ],
+    [
+      502,
+      'The AI provider rejected the request. Ask an administrator to check the model, API key, access, and billing.',
+    ],
+    [503, 'The AI provider is temporarily unavailable. Please try again later.'],
+    [504, 'The AI provider took too long to respond. Please try again later.'],
+  ])('relays only the worker’s allowlisted diagnostic for status %s', async (status, message) => {
+    const slots = {
+      gemini: { has_key: true, model: 'gemini-vault', alternate_model: null },
+      openai: { has_key: false, model: null, alternate_model: null },
+      anthropic: { has_key: false, model: null, alternate_model: null },
+    };
+    mocks.rpc.mockResolvedValue({ data: { ...policy, slots }, error: null });
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: false,
+      status,
+      json: async () => ({ error: message }),
+    } as Response);
+    const res = response();
+    await handler(request(), res);
+    expect(res.code).toBe(status);
+    expect(res.body).toEqual({ error: message });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.rpc).not.toHaveBeenCalledWith('mythos_claim_ai_request_for_provider', expect.anything());
+  });
+
+  it('connects the Vercel and Vault worker paths without forwarding credentials or masking a provider limit', async () => {
+    const slots = {
+      gemini: { has_key: true, model: 'gemini-3.5-flash', alternate_model: null },
+      openai: { has_key: false, model: null, alternate_model: null },
+      anthropic: { has_key: false, model: null, alternate_model: null },
+    };
+    const storedPolicy = { ...policy, slots };
+    mocks.rpc.mockResolvedValue({ data: storedPolicy, error: null });
+    const worker = createWorker({
+      url: 'https://example.supabase.co',
+      publicKey: 'sb_publishable_example',
+      serviceKey: 'sb_secret_worker_only',
+    });
+    const reply = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+    let failProvider = false;
+    let claims = 0;
+    let providerCalls = 0;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/functions/v1/mythos-ai')) {
+        return worker(new Request(url, init));
+      }
+      if (url.endsWith('/auth/v1/user')) return reply({ id: 'user-id' });
+      if (url.endsWith('/rpc/mythos_ai_availability')) return reply(storedPolicy);
+      if (url.endsWith('/rpc/mythos_claim_ai_request_for_provider')) {
+        claims += 1;
+        return reply({ remaining: 9 });
+      }
+      if (url.endsWith('/rpc/mythos_server_read_ai_slot')) {
+        return reply({ provider: 'gemini', model: 'gemini-3.5-flash', key: 'private-vault-provider-key' });
+      }
+      if (url.startsWith('https://generativelanguage.googleapis.com/')) {
+        providerCalls += 1;
+        const payload = JSON.parse(init?.body as string);
+        expect(payload.generationConfig).toEqual({
+          maxOutputTokens: 4096,
+          thinkingConfig: { thinkingLevel: 'low' },
+        });
+        return failProvider
+          ? reply({ error: 'private provider response' }, 429)
+          : reply({ candidates: [{ content: { parts: [{ text: 'A safe test suggestion.' }] } }] });
+      }
+      throw new Error('Unexpected network request');
+    });
+    let res = response();
+    await handler(request(), res);
+    expect(res.code).toBe(200);
+    expect(res.body.answer).toBe('A safe test suggestion.');
+    expect(res.body.model).toBe('gemini-3.5-flash');
+    expect(JSON.stringify(res.body)).not.toMatch(
+      /private-vault-provider-key|sb_secret_worker_only|valid-user-token/,
+    );
+
+    failProvider = true;
+    res = response();
+    await handler(request(), res);
+    expect(res.code).toBe(429);
+    expect(res.body.error).toMatch(/provider.*rate or usage limit/i);
+    expect(JSON.stringify(res.body)).not.toMatch(
+      /private provider response|private-vault-provider-key|sb_secret_worker_only/,
+    );
+    expect(claims).toBe(2);
+    expect(providerCalls).toBe(2);
+    expect(mocks.rpc).not.toHaveBeenCalledWith('mythos_claim_ai_request_for_provider', expect.anything());
+  });
+
   it('does not relay provider errors or automatically try another provider', async () => {
     vi.mocked(fetch).mockResolvedValueOnce({
       ok: false,
@@ -370,9 +471,85 @@ describe('multi-model AI server endpoint', () => {
     } as Response);
     const res = response();
     await handler(request(), res);
-    expect(res.code).toBe(502);
+    expect(res.code).toBe(503);
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(res.body)).not.toMatch(/secret provider detail|server-only-key|valid-user-token/);
+  });
+
+  it('uses a bounded reasoning allowance for Gemini 3 and newer, without changing older model parameters', async () => {
+    for (const [model, generationConfig] of [
+      ['gemini-3.5-flash', { maxOutputTokens: 4096, thinkingConfig: { thinkingLevel: 'low' } }],
+      ['gemini-4-argon', { maxOutputTokens: 4096, thinkingConfig: { thinkingLevel: 'low' } }],
+      ['gemini-2.5-flash', { maxOutputTokens: 1200 }],
+    ] as const) {
+      vi.stubEnv('GEMINI_MODEL', model);
+      vi.mocked(fetch).mockClear();
+      const res = response();
+      await handler(request(), res);
+      expect(res.code).toBe(200);
+      const payload = JSON.parse(vi.mocked(fetch).mock.calls[0][1]?.body as string);
+      expect(payload.generationConfig).toEqual(generationConfig);
+    }
+  });
+
+  it.each([
+    [400, 502, /check the model, API key, access, and billing/],
+    [401, 502, /check the model, API key, access, and billing/],
+    [403, 502, /check the model, API key, access, and billing/],
+    [404, 502, /check the model, API key, access, and billing/],
+    [408, 504, /took too long/],
+    [429, 429, /rate or usage limit/],
+    [500, 503, /temporarily unavailable/],
+    [504, 504, /took too long/],
+  ])('classifies provider HTTP %s safely', async (providerStatus, clientStatus, message) => {
+    const json = vi.fn().mockResolvedValue({ error: 'secret provider body' });
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: false,
+      status: providerStatus,
+      json,
+    } as unknown as Response);
+    const res = response();
+    await handler(request(), res);
+    expect(res.code).toBe(clientStatus);
+    expect(res.body.error).toMatch(message);
+    expect(json).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(res.body)).not.toMatch(/secret provider body|server-only-key|valid-user-token/);
+  });
+
+  it('reports timeouts, unreachable providers, and blocked or exhausted responses without revealing raw content', async () => {
+    for (const [failure, status, message] of [
+      [Object.assign(new Error('private timeout detail'), { name: 'TimeoutError' }), 504, /took too long/],
+      [new Error('private network detail'), 502, /could not reach/],
+    ] as const) {
+      vi.mocked(fetch).mockRejectedValueOnce(failure);
+      const res = response();
+      await handler(request(), res);
+      expect(res.code).toBe(status);
+      expect(res.body.error).toMatch(message);
+      expect(JSON.stringify(res.body)).not.toMatch(/private|server-only-key/);
+    }
+    for (const [providerResponse, status, message] of [
+      [
+        {
+          candidates: [
+            { finishReason: 'MAX_TOKENS', content: { parts: [{ thought: true, text: 'private thought' }] } },
+          ],
+        },
+        502,
+        /response limit/,
+      ],
+      [{ promptFeedback: { blockReason: 'SAFETY' } }, 422, /declined this request/],
+      [{ candidates: [{ finishReason: 'SAFETY' }] }, 422, /declined this request/],
+      [{ candidates: [] }, 502, /no usable answer/],
+    ] as const) {
+      vi.mocked(fetch).mockResolvedValueOnce({ ok: true, json: async () => providerResponse } as Response);
+      const res = response();
+      await handler(request(), res);
+      expect(res.code).toBe(status);
+      expect(res.body.error).toMatch(message);
+      expect(JSON.stringify(res.body)).not.toMatch(/private thought|SAFETY|server-only-key/);
+    }
   });
 
   it('rejects empty, thought-only, or oversized model output', async () => {

@@ -29,7 +29,14 @@ import { EntryImage, Status, TypeIcon } from './Visuals';
 import { CompareWithCurrent, RevisionWorkbench } from './RevisionComparison';
 import { EntryActionMenu } from './EntryActionMenu';
 import { MarkdownNotes } from './MarkdownNotes';
-import { imageMimeFromHeader } from '../lib/images';
+import {
+  imageMimeFromHeader,
+  inspectLargeImage,
+  MAX_IMAGE_INPUT_BYTES,
+  MAX_STORED_IMAGE_BYTES,
+  optimizeCoverImage,
+  readImageDataUrl,
+} from '../lib/images';
 import { assistantEntryExcerpt } from '../lib/assistant-context';
 import { moveCollectionEntry } from '../lib/collection-order';
 import { detailTemplateGroups, suggestDetails } from '../lib/detail-templates';
@@ -131,6 +138,14 @@ export function EntryEditor({
   const [previewOpen, setPreviewOpen] = useState(false);
   const [error, setError] = useState('');
   const [imageLoading, setImageLoading] = useState(false);
+  const [imageNotice, setImageNotice] = useState('');
+  const imageTask = useRef(0);
+  useEffect(
+    () => () => {
+      imageTask.current += 1;
+    },
+    [],
+  );
   const entryId = entry?.id ?? null;
   const customTypesId = useId();
   const reusableCustomTypes = useMemo(() => {
@@ -180,7 +195,8 @@ export function EntryEditor({
     'idle',
   );
   const original = useRef(draft || recovered ? '' : JSON.stringify({ form, tags, aliases }));
-  const dirty = imageLoading || JSON.stringify({ form, tags, aliases }) !== original.current;
+  const formDirty = JSON.stringify({ form, tags, aliases }) !== original.current;
+  const dirty = imageLoading || formDirty;
   const guardedClose = useGuardedClose(dirty, () => {
     // Closing an unresolved recovery prompt leaves the existing draft untouched.
     if (!candidate) removeDraft(key, lastDraft.current);
@@ -218,7 +234,10 @@ export function EntryEditor({
   }
 
   function persistDraft(force = false, updateStatus = true): DraftCleanup | undefined {
-    if (candidate || imageLoading || (!dirty && !force)) return undefined;
+    // A pending image is not in the form yet. Keep saving unrelated edits and
+    // the previous cover while it is processed; the optimized cover will be
+    // included by the next autosave after processing completes.
+    if (candidate || (!formDirty && !force)) return undefined;
     const result = writeDraft(key, lastDraft.current, {
       scope: draftScope,
       entryId,
@@ -262,11 +281,11 @@ export function EntryEditor({
       }
       return;
     }
-    if (!dirty || candidate || imageLoading) return;
+    if (!formDirty || candidate) return;
     setDraftStatus('waiting');
     const timer = window.setTimeout(() => persistDraft(), 800);
     return () => window.clearTimeout(timer);
-  }, [form, tags, aliases, candidate, imageLoading, dirty, key, draftScope]);
+  }, [form, tags, aliases, candidate, imageLoading, dirty, formDirty, key, draftScope]);
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!form.title.trim()) {
@@ -399,35 +418,53 @@ export function EntryEditor({
   }
   async function upload(file?: File) {
     if (!file) return;
-    if (
-      !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type) ||
-      file.size > 1_000_000
-    ) {
-      setError('Choose a PNG, JPEG, WebP, or GIF of 1 MB or less. Larger files can exceed browser storage.');
-      return;
-    }
+    const task = ++imageTask.current;
+    const isCurrent = () => imageTask.current === task;
     setImageLoading(true);
+    setError('');
     try {
-      const header = new Uint8Array(await file.slice(0, 16).arrayBuffer());
-      if (imageMimeFromHeader(header) !== file.type) {
-        setImageLoading(false);
-        setError('The file contents do not match its declared image type.');
-        return;
+      if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) {
+        throw new Error('Choose a PNG, JPEG, WebP, or GIF image.');
       }
-      const reader = new FileReader();
-      reader.onload = () => {
-        update('image', String(reader.result));
-        setImageLoading(false);
-        setError('');
-      };
-      reader.onerror = () => {
-        setImageLoading(false);
-        setError('Could not read that image. Please try again.');
-      };
-      reader.readAsDataURL(file);
-    } catch {
-      setImageLoading(false);
-      setError('Could not read that image. Please try again.');
+      if (file.size > MAX_IMAGE_INPUT_BYTES) {
+        throw new Error('Choose an image of 10 MB or less.');
+      }
+      const header = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+      if (!isCurrent()) return;
+      const mime = imageMimeFromHeader(header);
+      if (!mime || mime !== file.type) {
+        throw new Error('The file contents do not match its declared image type.');
+      }
+      if (file.size <= MAX_STORED_IMAGE_BYTES) {
+        const dataUrl = await readImageDataUrl(file);
+        if (!isCurrent()) return;
+        update('image', dataUrl);
+        setImageNotice('Image ready. Save the entry to keep it.');
+      } else {
+        const dimensions = await inspectLargeImage(file, mime);
+        if (!isCurrent()) return;
+        if (
+          !window.confirm(
+            'This image will be resized and converted to WebP or PNG on this device. Quality and metadata may change, and any animation becomes a still image. Your original file will not be modified. Continue?',
+          )
+        ) {
+          setImageNotice('Image unchanged.');
+          return;
+        }
+        const optimized = await optimizeCoverImage(file, dimensions);
+        if (!isCurrent()) return;
+        update('image', optimized.dataUrl);
+        setImageNotice(
+          `Optimized locally to ${Math.ceil(optimized.size / 1000)} KB (${optimized.width} × ${optimized.height}). Save the entry to keep it.`,
+        );
+      }
+      setError('');
+    } catch (reason) {
+      if (isCurrent()) {
+        setError(reason instanceof Error ? reason.message : 'Could not read that image. Please try again.');
+      }
+    } finally {
+      if (isCurrent()) setImageLoading(false);
     }
   }
   return (
@@ -465,6 +502,12 @@ export function EntryEditor({
                 onClick={() => {
                   const saved = candidate.value;
                   if (!saved) return;
+                  // Do not let a previous in-flight upload overwrite the
+                  // recovered draft after the user chooses to restore it.
+                  imageTask.current += 1;
+                  setImageLoading(false);
+                  setImageNotice('');
+                  setError('');
                   setEditorState({ form: saved.form, detailMessage: '' });
                   setTags(saved.tags);
                   setAliases(saved.aliases);
@@ -939,8 +982,12 @@ export function EntryEditor({
           </label>
           <div className="field field-wide">
             <span>
-              Cover image <small>optional · 1 MB or less</small>
+              Cover image <small>optional · up to 10 MB</small>
             </span>
+            <p className="image-upload-note">
+              Images over 1 MB are optimized on this device. They become still WebP or PNG images, so
+              animation and some quality or metadata may be lost. Your original file is unchanged.
+            </p>
             <div className="upload-row">
               <button
                 type="button"
@@ -956,7 +1003,10 @@ export function EntryEditor({
                   type="button"
                   className="text-button"
                   disabled={imageLoading}
-                  onClick={() => update('image', '')}
+                  onClick={() => {
+                    update('image', '');
+                    setImageNotice('');
+                  }}
                 >
                   Remove image
                 </button>
@@ -975,6 +1025,14 @@ export function EntryEditor({
                 }}
               />
             </div>
+            {form.image && (
+              <img className="image-upload-preview" src={form.image} alt="Selected cover preview" />
+            )}
+            {imageNotice && (
+              <p className="image-upload-note" role="status">
+                {imageNotice}
+              </p>
+            )}
           </div>
         </div>
         {dirty && !candidate && draftStatus !== 'idle' && (

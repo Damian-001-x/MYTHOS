@@ -1,4 +1,10 @@
-import { generateSuggestion, isProfile, validModel } from '../_shared/assistant-core.js';
+import {
+  generateSuggestion,
+  isProfile,
+  safeProviderFailure,
+  validModel,
+  workerErrorMessages,
+} from '../_shared/assistant-core.js';
 
 // This function handles only Vault-backed requests. It repeats authentication,
 // confirmation, provider policy and quota checks even when called directly.
@@ -80,23 +86,25 @@ function readConfiguration(env) {
   return { ...env, origin: url.origin };
 }
 
+class DatabaseFailure extends Error {}
+
 async function rpc(origin, key, bearer, name, payload) {
   const headers = { apikey: key, 'Content-Type': 'application/json' };
   if (bearer) headers.Authorization = `Bearer ${bearer}`;
-  const response = await fetch(`${origin}/rest/v1/rpc/${name}`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-    redirect: 'error',
-    signal: AbortSignal.timeout(10_000),
-  });
-  let data;
   try {
-    data = await response.json();
+    const response = await fetch(`${origin}/rest/v1/rpc/${name}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000),
+    });
+    const data = await response.json();
+    if (response.status >= 500) throw new DatabaseFailure();
+    return { ok: response.ok, data };
   } catch {
-    throw new Error('invalid database response');
+    throw new DatabaseFailure();
   }
-  return { ok: response.ok, data };
 }
 
 export function createHandler(rawEnvironment) {
@@ -112,14 +120,26 @@ export function createHandler(rawEnvironment) {
       return fail(400, 'Choose a model and provide a question, optional excerpt, and explicit consent.');
     }
     try {
-      const { origin, publicKey, serviceKey } = readConfiguration(rawEnvironment);
-      const user = await fetch(`${origin}/auth/v1/user`, {
-        headers: { apikey: publicKey, Authorization: `Bearer ${token}` },
-        redirect: 'error',
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (!user.ok) return fail(401, 'Your session is no longer valid. Please sign in again.');
-      const identity = await user.json();
+      let configuration;
+      try {
+        configuration = readConfiguration(rawEnvironment);
+      } catch {
+        return fail(503, workerErrorMessages.configuration);
+      }
+      const { origin, publicKey, serviceKey } = configuration;
+      let identity;
+      try {
+        const user = await fetch(`${origin}/auth/v1/user`, {
+          headers: { apikey: publicKey, Authorization: `Bearer ${token}` },
+          redirect: 'error',
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (user.status >= 500) return fail(502, workerErrorMessages.account);
+        if (!user.ok) return fail(401, 'Your session is no longer valid. Please sign in again.');
+        identity = await user.json();
+      } catch {
+        return fail(502, workerErrorMessages.account);
+      }
       if (typeof identity?.id !== 'string' || !identity.id) {
         return fail(401, 'Your session is no longer valid. Please sign in again.');
       }
@@ -173,7 +193,7 @@ export function createHandler(rawEnvironment) {
         config.key.length > 2048 ||
         !/^[!-~]+$/.test(config.key)
       )
-        return fail(503, 'This AI model is not configured on the server yet.');
+        return fail(503, workerErrorMessages.slot);
       const answer = await generateSuggestion(config, body.question, body.context);
       return reply(200, {
         answer,
@@ -181,7 +201,10 @@ export function createHandler(rawEnvironment) {
         profile: body.profile,
         model: config.model,
       });
-    } catch {
+    } catch (error) {
+      const providerFailure = safeProviderFailure(error);
+      if (providerFailure) return fail(providerFailure.status, providerFailure.message);
+      if (error instanceof DatabaseFailure) return fail(502, workerErrorMessages.database);
       return fail(502, 'The assistant is unavailable right now. Please try again later.');
     }
   };

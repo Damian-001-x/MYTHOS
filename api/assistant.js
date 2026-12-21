@@ -3,8 +3,11 @@ import {
   availableProfiles,
   generateSuggestion,
   isProfile,
+  providerErrorMessages,
+  safeProviderFailure,
   selectedConfiguration,
   validModel,
+  workerErrorMessages,
 } from '../server/assistant-providers.js';
 
 // This endpoint has no archive or administrative write capability. Only a
@@ -59,27 +62,37 @@ const edgeErrors = new Set([
   'This AI provider is currently paused by the administrator.',
   'This AI model is not configured on the server yet.',
   'The assistant is unavailable right now. Please try again later.',
+  ...providerErrorMessages,
+  ...Object.values(workerErrorMessages),
 ]);
 
 async function requestVaultAssistant(origin, publicKey, token, body, expectedModel) {
-  const response = await fetch(`${origin}/functions/v1/mythos-ai`, {
-    method: 'POST',
-    headers: {
-      apikey: publicKey,
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(body),
-    redirect: 'error',
-    signal: AbortSignal.timeout(35_000),
-  });
-  const payload = await response.json();
+  const gatewayFailure = () => ({ status: 502, payload: { error: workerErrorMessages.gateway } });
+  let response;
+  let payload;
+  try {
+    response = await fetch(`${origin}/functions/v1/mythos-ai`, {
+      method: 'POST',
+      headers: {
+        apikey: publicKey,
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      redirect: 'error',
+      // The worker performs four bounded auth/database checks before its
+      // provider call. Leave enough time for those checks and the provider's
+      // own timeout, without keeping this request open indefinitely.
+      signal: AbortSignal.timeout(75_000),
+    });
+    payload = await response.json();
+  } catch {
+    return gatewayFailure();
+  }
   if (!response.ok) {
-    const status = [401, 403, 429, 503].includes(response.status) ? response.status : 502;
-    const error = edgeErrors.has(payload?.error)
-      ? payload.error
-      : 'The assistant is unavailable right now. Please try again later.';
-    return { status, payload: { error } };
+    if (!edgeErrors.has(payload?.error)) return gatewayFailure();
+    const status = [401, 403, 422, 429, 502, 503, 504].includes(response.status) ? response.status : 502;
+    return { status, payload: { error: payload.error } };
   }
   if (
     typeof payload?.answer !== 'string' ||
@@ -91,7 +104,7 @@ async function requestVaultAssistant(origin, publicKey, token, body, expectedMod
     payload.remaining < 0 ||
     payload.remaining > 9
   )
-    throw new Error('Invalid worker response');
+    return gatewayFailure();
   return {
     status: 200,
     payload: {
@@ -224,8 +237,11 @@ export default async function handler(req, res) {
       profile: body.profile,
       model: config.model,
     });
-  } catch {
-    // Do not expose or log network errors: they may include URLs or credentials.
+  } catch (error) {
+    // A provider failure maps only to a fixed, sanitized message. Never log or
+    // relay raw network exceptions, which can contain URLs or credentials.
+    const providerFailure = safeProviderFailure(error);
+    if (providerFailure) return reply(res, providerFailure.status, providerFailure.message);
     return reply(res, 502, 'The assistant is unavailable right now. Please try again later.');
   }
 }

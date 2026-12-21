@@ -1588,3 +1588,19 @@
     gap: 8px;
   }
 }
+
+.image-upload-note {
+  color: var(--appearance-muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+.image-upload-preview {
+  display: block;
+  align-self: flex-start;
+  max-width: min(180px, 100%);
+  max-height: 180px;
+  object-fit: contain;
+  border: 1px solid var(--appearance-line);
+  border-radius: 4px;
+  background: var(--appearance-raised);
+}

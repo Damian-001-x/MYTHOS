@@ -218,9 +218,12 @@ async function mockService(
     if (assistantFailures > 0) {
       assistantFailures -= 1;
       return route.fulfill({
-        status: 503,
+        status: 429,
         contentType: 'application/json',
-        body: JSON.stringify({ error: 'The provider is temporarily unavailable.' }),
+        body: JSON.stringify({
+          error:
+            'The AI provider reached a rate or usage limit. Try later or ask an administrator to check provider quota and billing.',
+        }),
       });
     }
     return route.fulfill({
@@ -979,7 +982,7 @@ test('requires fresh consent after a failed attempt as well as after success', a
   const send = assistant.getByRole('button', { name: 'Ask the assistant' });
   await consent.check();
   await send.click();
-  await expect(assistant.getByRole('alert')).toContainText('temporarily unavailable');
+  await expect(assistant.getByRole('alert')).toContainText('provider quota and billing');
   await expect(consent).not.toBeChecked();
   await expect(send).toBeDisabled();
   await consent.check();
