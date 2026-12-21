@@ -163,6 +163,27 @@ try {
   await searchDialog.getByRole('button', { name: 'Clear recent searches' }).click();
   await searchDialog.getByRole('button', { name: 'Close dialog' }).click();
   await page.evaluate(() => {
+    window.location.hash = 'characters';
+  });
+  await page.locator('.entry-card-main').filter({ hasText: 'Elowen Veyr' }).click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Edit outgoing guardian of connection with The Astral Compass' })
+    .click();
+  const connectionEditor = page.getByRole('dialog', { name: 'Edit connection' });
+  await connectionEditor.getByLabel('Relationship').fill(' MEMBER OF ');
+  await connectionEditor
+    .getByRole('combobox', { name: 'Connected entry', exact: true })
+    .selectOption('fac-01');
+  await connectionEditor.getByRole('button', { name: 'Save connection' }).click();
+  await expect(connectionEditor.getByRole('alert')).toContainText('already have this directional connection');
+  page.once('dialog', (dialog) => dialog.accept());
+  await connectionEditor.getByRole('button', { name: 'Cancel' }).click();
+  await page
+    .getByRole('dialog', { name: 'Elowen Veyr' })
+    .getByRole('button', { name: 'Close dialog' })
+    .click();
+  await page.evaluate(() => {
     window.location.hash = 'relationships';
   });
   const graphControls = page.getByRole('group', { name: 'Diagram node controls' });
@@ -239,7 +260,7 @@ try {
     await api.dispose();
   }
   console.log(
-    'Anonymous deployment smoke passed: welcome, navigation, dashboard, search, Markdown blocks, detail prompts, graph controls and SVG, appearance, models, admin denial, and API guards.',
+    'Anonymous deployment smoke passed: welcome, navigation, dashboard, search, Markdown blocks, detail prompts, connection editing, graph controls and SVG, appearance, models, admin denial, and API guards.',
   );
 } finally {
   await browser.close();

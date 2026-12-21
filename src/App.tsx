@@ -29,6 +29,7 @@ import {
 import {
   CollectionEditor,
   ConnectDialog,
+  EditConnectionDialog,
   EntryDetail,
   EntryEditor,
   ImportDialog,
@@ -53,6 +54,7 @@ import { useCloudArchive, type CloudArchive } from './hooks/useCloudArchive';
 import { removeDraft, type DraftCleanup, type RecoverableDraft } from './lib/drafts';
 import { makeEntriesCsv, makeStaticHtml } from './lib/exports';
 import { isLocationParentType, LOCATION_PARENT_TYPE, validateLocationParent } from './lib/locations';
+import { editRelationship } from './lib/relationship-edit';
 import {
   addRelationship,
   createBlankWorkspace,
@@ -70,6 +72,7 @@ import {
   type Entry,
   type EntrySnapshot,
   type EntryType,
+  type Relationship,
   type SavedView,
   type Workspace,
 } from './lib/archive';
@@ -377,6 +380,10 @@ export default function App() {
     recovered?: RecoverableDraft;
   } | null>(null);
   const [connectId, setConnectId] = useState<string | null>(null);
+  const [connectionEditor, setConnectionEditor] = useState<{
+    anchorId: string;
+    original: Relationship;
+  } | null>(null);
   const [collectionEditor, setCollectionEditor] = useState<{ collection?: Collection } | null>(null);
   const [universeEditor, setUniverseEditor] = useState(false);
   const [pendingImport, setPendingImport] = useState<Workspace | null>(null);
@@ -392,6 +399,7 @@ export default function App() {
     setSelectedId(null);
     setEditor(null);
     setConnectId(null);
+    setConnectionEditor(null);
     setWorkspace(next);
   }, []);
   const storageBlocked = recovery !== null || storageConflict || !!storageError;
@@ -596,6 +604,7 @@ export default function App() {
     }));
   const selected = workspace.entries.find((entry) => entry.id === selectedId);
   const connectSource = workspace.entries.find((entry) => entry.id === connectId);
+  const connectionAnchor = workspace.entries.find((entry) => entry.id === connectionEditor?.anchorId);
 
   function saveEntry(snapshot: EntrySnapshot, cleanups: DraftCleanup[] = []) {
     const now = new Date().toISOString();
@@ -676,6 +685,37 @@ export default function App() {
     setSelectedId(connectId);
     setConnectId(null);
     notify('Connection added.');
+    return null;
+  }
+
+  function saveConnectionEdit(sourceId: string, targetId: string, type: string): string | null {
+    if (!connectionEditor) return 'Choose a connection first.';
+    const anchor = workspace.entries.find((entry) => entry.id === connectionEditor.anchorId);
+    if (!anchor || anchor.archivedAt) return 'Restore this entry before editing its connections.';
+    const matches = workspace.relationships.filter((link) => link.id === connectionEditor.original.id);
+    const original = connectionEditor.original;
+    if (
+      matches.length !== 1 ||
+      matches[0].sourceId !== original.sourceId ||
+      matches[0].targetId !== original.targetId ||
+      matches[0].type !== original.type
+    ) {
+      return 'This connection changed while the editor was open. Close and reopen it.';
+    }
+    const result = editRelationship(workspace, original.id, { sourceId, targetId, type });
+    if (result.error) return result.error;
+    if (
+      result.changed &&
+      !window.confirm(
+        'Update this connection? Both entries will reflect the change. Entry revision history does not track connections.',
+      )
+    ) {
+      return 'Update canceled. No changes were made.';
+    }
+    if (result.changed) setWorkspace(result.workspace);
+    setConnectionEditor(null);
+    setSelectedId(anchor.id);
+    notify(result.changed ? 'Connection updated.' : 'Connection unchanged.');
     return null;
   }
 
@@ -847,6 +887,7 @@ export default function App() {
   }
   function authorizeReplacement() {
     cloud.disconnect();
+    setConnectionEditor(null);
     setDraftScope(createId());
     try {
       lastStored.current = localStorage.getItem(STORAGE_KEY);
@@ -1055,7 +1096,7 @@ export default function App() {
           onOpenEntry={openEntry}
         />
       )}
-      {selected && !editor && !connectId && (
+      {selected && !editor && !connectId && !connectionEditor && (
         <EntryDetail
           key={selected.id}
           entry={selected}
@@ -1071,6 +1112,12 @@ export default function App() {
           onOpenEntry={openEntry}
           onConnect={() => {
             setConnectId(selected.id);
+            setSelectedId(null);
+          }}
+          onEditRelationship={(id) => {
+            const original = workspace.relationships.find((link) => link.id === id);
+            if (!original) return;
+            setConnectionEditor({ anchorId: selected.id, original: { ...original } });
             setSelectedId(null);
           }}
           onRemoveRelationship={removeConnection}
@@ -1117,6 +1164,18 @@ export default function App() {
             setSelectedId(connectSource.id);
           }}
           onSave={saveConnection}
+        />
+      )}
+      {connectionEditor && connectionAnchor && (
+        <EditConnectionDialog
+          anchor={connectionAnchor}
+          relationship={connectionEditor.original}
+          entries={workspace.entries}
+          onClose={() => {
+            setConnectionEditor(null);
+            setSelectedId(connectionAnchor.id);
+          }}
+          onSave={saveConnectionEdit}
         />
       )}
       {collectionEditor && (

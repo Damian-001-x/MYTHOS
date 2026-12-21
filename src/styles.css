@@ -2400,6 +2400,8 @@ select,
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .connection-main strong {
   font-size: 11px;
@@ -2408,8 +2410,10 @@ select,
   color: #a69a89;
   font-size: 10px;
 }
+.edit-link,
 .remove-link {
   opacity: 0.7;
+  flex: 0 0 auto;
 }
 .muted-copy {
   color: #a39b91;

@@ -3,6 +3,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSampleWorkspace, snapshotEntry, updateEntry, workspaceSchema } from '../../src/lib/archive';
 import { detailTemplateGroups, suggestDetails } from '../../src/lib/detail-templates';
+import { editRelationship } from '../../src/lib/relationship-edit';
 
 const owner = '11111111-1111-4111-8111-111111111111';
 const other = '22222222-2222-4222-8222-222222222222';
@@ -158,6 +159,41 @@ describe('isolated cloud archive SQL', () => {
     );
     expect(afterLegacySave.rows[0].result.workspace.entries[0].fields).toEqual(document.entries[0].fields);
     expect(afterLegacySave.rows[0].result.workspace.savedViews).toEqual(document.savedViews);
+    await db.query('select public.mythos_delete_universe($1::uuid, $2::bigint)', [
+      created.id,
+      updated.revision,
+    ]);
+  });
+
+  it('round-trips a retargeted connection through current and legacy cloud saves', async () => {
+    await actAs(owner);
+    const document = structuredClone(archive);
+    const edited = editRelationship(document, 'rel-01', {
+      sourceId: 'world-01',
+      targetId: 'el-01',
+      type: 'watched over',
+    });
+    expect(edited.error).toBeNull();
+    expect(edited.changed).toBe(true);
+    const created = await save(null, null, edited.workspace);
+    const read = await db.query<{ result: { workspace: typeof archive } }>(
+      'select public.mythos_read_universe($1::uuid) as result',
+      [created.id],
+    );
+    expect(read.rows[0].result.workspace.relationships).toEqual(edited.workspace.relationships);
+    expect(read.rows[0].result.workspace.entries).toEqual(document.entries);
+    const legacy = JSON.parse(JSON.stringify(edited.workspace));
+    legacy.schemaVersion = 2;
+    delete legacy.savedViews;
+    legacy.entries[0].summary = 'Edited by an older client';
+    const updated = await save(created.id, created.revision, legacy);
+    const after = await db.query<{ result: { workspace: typeof archive } }>(
+      'select public.mythos_read_universe($1::uuid) as result',
+      [created.id],
+    );
+    expect(after.rows[0].result.workspace.relationships).toEqual(edited.workspace.relationships);
+    expect(after.rows[0].result.workspace.savedViews).toEqual(document.savedViews);
+    await expect(save(created.id, created.revision, edited.workspace)).rejects.toThrow(/VERSION_CONFLICT/);
     await db.query('select public.mythos_delete_universe($1::uuid, $2::bigint)', [
       created.id,
       updated.revision,

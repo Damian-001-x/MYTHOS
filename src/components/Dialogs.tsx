@@ -13,6 +13,7 @@ import {
   Link2,
   List,
   MessageSquareText,
+  PenLine,
   Plus,
   RotateCcw,
   Search,
@@ -1117,6 +1118,7 @@ export function EntryDetail({
   onArchive,
   onOpenEntry,
   onConnect,
+  onEditRelationship,
   onRemoveRelationship,
   onRestoreRevision,
 }: {
@@ -1129,6 +1131,7 @@ export function EntryDetail({
   onArchive: () => void;
   onOpenEntry: (id: string) => void;
   onConnect: () => void;
+  onEditRelationship: (id: string) => void;
   onRemoveRelationship: (id: string) => void;
   onRestoreRevision: (revisionId: string) => void;
 }) {
@@ -1316,6 +1319,19 @@ export function EntryDetail({
                         </span>
                       </button>
                       <button
+                        className="icon-button edit-link"
+                        onClick={() => onEditRelationship(link.id)}
+                        disabled={!!entry.archivedAt}
+                        title={
+                          entry.archivedAt
+                            ? 'Restore this entry before editing its connections'
+                            : 'Edit connection'
+                        }
+                        aria-label={`Edit ${link.sourceId === entry.id ? 'outgoing' : 'incoming'} ${link.type} connection with ${other.title}`}
+                      >
+                        <PenLine size={15} />
+                      </button>
+                      <button
                         className="icon-button remove-link"
                         onClick={() => onRemoveRelationship(link.id)}
                         title="Remove connection"
@@ -1460,6 +1476,125 @@ export function ConnectDialog({
             </div>
           </>
         )}
+      </form>
+    </Modal>
+  );
+}
+
+export function EditConnectionDialog({
+  anchor,
+  relationship,
+  entries,
+  onClose,
+  onSave,
+}: {
+  anchor: Entry;
+  relationship: Relationship;
+  entries: Entry[];
+  onClose: () => void;
+  onSave: (sourceId: string, targetId: string, type: string) => string | null;
+}) {
+  const originalOther = relationship.sourceId === anchor.id ? relationship.targetId : relationship.sourceId;
+  const [otherId, setOtherId] = useState(originalOther);
+  const [type, setType] = useState(relationship.type);
+  const [direction, setDirection] = useState<'outgoing' | 'incoming'>(
+    relationship.sourceId === anchor.id ? 'outgoing' : 'incoming',
+  );
+  const [error, setError] = useState('');
+  const typeInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    // The native modal opens after its children mount; focus the field only
+    // after showModal has completed rather than relying on early autoFocus.
+    const frame = requestAnimationFrame(() => typeInput.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  const initial = useRef(JSON.stringify({ otherId, type, direction }));
+  const guardedClose = useGuardedClose(
+    initial.current !== JSON.stringify({ otherId, type, direction }),
+    onClose,
+  );
+  const available = entries.filter(
+    (entry) => entry.id !== anchor.id && (!entry.archivedAt || entry.id === originalOther),
+  );
+  const originalArchived = entries.find((entry) => entry.id === originalOther)?.archivedAt;
+  return (
+    <Modal title="Edit connection" eyebrow="EVERY STORY IS CONNECTED" onClose={guardedClose}>
+      <form
+        className="simple-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const sourceId = direction === 'outgoing' ? anchor.id : otherId;
+          const targetId = direction === 'outgoing' ? otherId : anchor.id;
+          const saveError = onSave(sourceId, targetId, type);
+          if (saveError) setError(saveError);
+        }}
+      >
+        <p className="modal-intro">
+          Update the directional link involving <strong>{anchor.title}</strong>. The connection keeps its ID;
+          neither entry is deleted. Entry revision history does not include connections. Export a JSON backup
+          first if you may need the old link.
+        </p>
+        {originalArchived && (
+          <p className="muted-copy" role="note">
+            The original connected entry is archived. You can keep it or choose an active replacement; restore
+            it before reversing this connection.
+          </p>
+        )}
+        <label className="field">
+          <span>Relationship</span>
+          <input
+            ref={typeInput}
+            maxLength={60}
+            value={type}
+            onChange={(event) => {
+              setType(event.target.value);
+              setError('');
+            }}
+          />
+        </label>
+        <label className="field">
+          <span>Connected entry</span>
+          <select
+            value={otherId}
+            onChange={(event) => {
+              setOtherId(event.target.value);
+              setError('');
+            }}
+          >
+            {available.map((entry) => (
+              <option value={entry.id} key={entry.id}>
+                {entry.title} · {displayType(entry)}
+                {entry.archivedAt ? ' (archived)' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span>Direction</span>
+          <select
+            value={direction}
+            onChange={(event) => {
+              setDirection(event.target.value as 'outgoing' | 'incoming');
+              setError('');
+            }}
+          >
+            <option value="outgoing">From this entry to the connected entry</option>
+            <option value="incoming">From the connected entry to this entry</option>
+          </select>
+        </label>
+        {error && (
+          <p role="alert" className="form-error">
+            {error}
+          </p>
+        )}
+        <div className="modal-actions">
+          <button type="button" className="button button-ghost" onClick={guardedClose}>
+            Cancel
+          </button>
+          <button type="submit" className="button button-gold">
+            Save connection
+          </button>
+        </div>
       </form>
     </Modal>
   );

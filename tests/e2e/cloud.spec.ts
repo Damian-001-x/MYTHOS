@@ -277,6 +277,52 @@ test('requires an explicit upload, autosaves, and protects a newer cloud revisio
   );
 });
 
+test('syncs a retargeted connection and preserves its identity after reconnecting', async ({ page }) => {
+  const cloud = await mockCloud(page);
+  page.on('dialog', (dialog) => dialog.accept());
+  await openLocalArchive(page, '/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  const entriesBefore = structuredClone(cloud.remote!.workspace.entries);
+  await page.getByRole('button', { name: 'Characters', exact: false }).first().click();
+  await page.locator('.entry-card-main').filter({ hasText: 'Elowen Veyr' }).click();
+  const editButton = () =>
+    page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Edit outgoing guardian of connection with The Astral Compass' });
+  await editButton().click();
+  let editor = page.getByRole('dialog', { name: 'Edit connection' });
+  await editor.getByRole('button', { name: 'Save connection' }).click();
+  await expect(page.getByRole('dialog', { name: 'Elowen Veyr' })).toBeVisible();
+  await page.waitForTimeout(1700);
+  expect(cloud.writes).toBe(1);
+  await editButton().click();
+  editor = page.getByRole('dialog', { name: 'Edit connection' });
+  await editor.getByLabel('Relationship').fill('protects');
+  await editor.getByRole('combobox', { name: 'Connected entry', exact: true }).selectOption('world-01');
+  await editor.getByRole('button', { name: 'Save connection' }).click();
+  await expect.poll(() => cloud.remote?.revision).toBe(2);
+  expect(cloud.remote?.workspace.relationships.find((link) => link.id === 'rel-01')).toEqual({
+    id: 'rel-01',
+    sourceId: 'el-01',
+    targetId: 'world-01',
+    type: 'protects',
+  });
+  expect(cloud.remote?.workspace.entries).toEqual(entriesBefore);
+  await page.getByRole('dialog').getByRole('button', { name: 'Close dialog' }).click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.reload();
+  await page.getByRole('button', { name: 'Reconnect previous cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Characters', exact: false }).first().click();
+  await page.locator('.entry-card-main').filter({ hasText: 'Elowen Veyr' }).click();
+  await expect(page.getByRole('dialog').getByText('protects', { exact: true })).toBeVisible();
+  expect(cloud.writes).toBe(2);
+});
+
 test('reconnects safely after reload and asks before uploading offline edits', async ({ page }) => {
   const cloud = await mockCloud(page);
   let accept = true;
