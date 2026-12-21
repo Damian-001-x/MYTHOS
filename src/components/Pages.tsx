@@ -34,6 +34,7 @@ import { AppearanceStudio } from './AppearanceStudio';
 import { LocationHierarchy } from './LocationHierarchy';
 import { SavedViews, type ViewSettings } from './SavedViews';
 import { searchArchiveQuery } from '../lib/advanced-search';
+import { graphNodeLabel, graphNodeSymbol, makeGraphSvg } from '../lib/graph-image';
 import type { CloudArchive } from '../hooks/useCloudArchive';
 import type { RecoverableDraft } from '../lib/drafts';
 import {
@@ -994,11 +995,25 @@ export function RelationshipsPage({
   const [selectedId, setSelectedId] = useState(active[0]?.id ?? '');
   const [graphQuery, setGraphQuery] = useState('');
   const [relationshipType, setRelationshipType] = useState('');
+  const [pinnedIds, setPinnedIds] = useState<string[]>([]);
+  const [expandedIds, setExpandedIds] = useState<string[]>([]);
+  const [hiddenIds, setHiddenIds] = useState<string[]>([]);
+  const [nodeMessage, setNodeMessage] = useState('');
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const drag = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
-  const selected = active.find((entry) => entry.id === selectedId) ?? active[0];
   const ids = new Set(active.map((entry) => entry.id));
+  const entryById = new Map(active.map((entry) => [entry.id, entry]));
+  const hidden = new Set(hiddenIds.filter((id) => ids.has(id)));
+  const pinned = pinnedIds.filter((id) => ids.has(id) && !hidden.has(id));
+  const pinnedSet = new Set(pinned);
+  const expanded = expandedIds.filter((id) => ids.has(id) && !hidden.has(id) && !pinnedSet.has(id));
+  const expandedSet = new Set(expanded);
+  // Reserve one of the 12 diagram positions for whichever node the creator focuses.
+  const retainedCount = pinned.length + expanded.length;
+  const eligible = active.filter((entry) => !hidden.has(entry.id));
+  const selected = eligible.find((entry) => entry.id === selectedId) ?? eligible[0];
+  const selectedPinned = !!selected && pinnedSet.has(selected.id);
   const allRelationships = workspace.relationships.filter(
     (link) => ids.has(link.sourceId) && ids.has(link.targetId),
   );
@@ -1006,7 +1021,7 @@ export function RelationshipsPage({
   const relationships = allRelationships.filter(
     (link) => !relationshipType || link.type === relationshipType,
   );
-  const matchingEntries = active.filter((entry) =>
+  const matchingEntries = eligible.filter((entry) =>
     [entry.title, ...entry.aliases].some((value) =>
       value.toLocaleLowerCase().includes(graphQuery.trim().toLocaleLowerCase()),
     ),
@@ -1019,11 +1034,34 @@ export function RelationshipsPage({
     ? relationships.filter((link) => link.sourceId === selected.id || link.targetId === selected.id)
     : [];
   const neighborIds = new Set(links.flatMap((link) => [link.sourceId, link.targetId]));
+  const expandableNeighbors = selected
+    ? eligible.filter(
+        (entry) =>
+          entry.id !== selected.id &&
+          neighborIds.has(entry.id) &&
+          !pinnedSet.has(entry.id) &&
+          !expandedSet.has(entry.id),
+      )
+    : [];
   const shown = selected
     ? [
         selected,
-        ...active.filter((entry) => entry.id !== selected.id && neighborIds.has(entry.id)),
-        ...active.filter((entry) => entry.id !== selected.id && !neighborIds.has(entry.id)),
+        ...pinned.map((id) => entryById.get(id)!).filter((entry) => entry.id !== selected.id),
+        ...expanded.map((id) => entryById.get(id)!).filter((entry) => entry.id !== selected.id),
+        ...eligible.filter(
+          (entry) =>
+            entry.id !== selected.id &&
+            !pinnedSet.has(entry.id) &&
+            !expandedSet.has(entry.id) &&
+            neighborIds.has(entry.id),
+        ),
+        ...eligible.filter(
+          (entry) =>
+            entry.id !== selected.id &&
+            !pinnedSet.has(entry.id) &&
+            !expandedSet.has(entry.id) &&
+            !neighborIds.has(entry.id),
+        ),
       ].slice(0, 12)
     : [];
   const [linkPage, setLinkPage] = useState(1);
@@ -1032,10 +1070,32 @@ export function RelationshipsPage({
     if (relationshipType && !workspace.relationships.some((link) => link.type === relationshipType))
       setRelationshipType('');
   }, [workspace.relationships, relationshipType]);
+  useEffect(() => {
+    const currentIds = new Set(
+      workspace.entries.filter((entry) => !entry.archivedAt).map((entry) => entry.id),
+    );
+    setPinnedIds((current) => {
+      const next = current.filter((id) => currentIds.has(id));
+      return next.length === current.length ? current : next;
+    });
+    setExpandedIds((current) => {
+      const next = current.filter((id) => currentIds.has(id));
+      return next.length === current.length ? current : next;
+    });
+    setHiddenIds((current) => {
+      const next = current.filter((id) => currentIds.has(id));
+      // If the last visible node was archived, keep the remaining archive
+      // reachable rather than leaving the entire diagram hidden.
+      if (currentIds.size > 0 && next.length === currentIds.size) {
+        const firstActive = workspace.entries.find((entry) => !entry.archivedAt)!;
+        return next.filter((id) => id !== firstActive.id);
+      }
+      return next.length === current.length ? current : next;
+    });
+  }, [workspace.entries]);
   const linkPages = Math.max(1, Math.ceil(relationships.length / 30));
   const safeLinkPage = Math.min(linkPage, linkPages);
   const visibleLinks = relationships.slice((safeLinkPage - 1) * 30, safeLinkPage * 30);
-  const entryById = new Map(active.map((entry) => [entry.id, entry]));
   const positions = new Map(
     shown.map((entry, index) => {
       if (index === 0) return [entry.id, { x: 450, y: 225 }] as const;
@@ -1045,20 +1105,80 @@ export function RelationshipsPage({
   );
   const viewWidth = 900 / zoom;
   const viewHeight = 450 / zoom;
+  function focusGraphEntry(id: string) {
+    const entry = entryById.get(id);
+    if (!entry) return;
+    if (hidden.has(id)) {
+      setHiddenIds((current) => current.filter((item) => item !== id));
+      setNodeMessage(`${entry.title} is visible in the diagram again.`);
+    }
+    setSelectedId(id);
+  }
+  function toggleSelectedPin() {
+    if (!selected || (!selectedPinned && !expandedSet.has(selected.id) && retainedCount >= 11)) return;
+    setPinnedIds((current) => {
+      const valid = current.filter((id) => ids.has(id) && !hidden.has(id));
+      return selectedPinned ? valid.filter((id) => id !== selected.id) : [...valid, selected.id];
+    });
+    if (!selectedPinned) setExpandedIds((current) => current.filter((id) => id !== selected.id));
+    setNodeMessage(`${selected.title} ${selectedPinned ? 'unpinned from' : 'pinned to'} the diagram.`);
+  }
+  function expandSelectedNeighbors() {
+    if (!selected) return;
+    const added = expandableNeighbors.slice(0, Math.max(0, 11 - retainedCount));
+    if (!added.length) return;
+    setExpandedIds((current) => [
+      ...new Set([...current.filter((id) => ids.has(id)), ...added.map((entry) => entry.id)]),
+    ]);
+    const remaining = expandableNeighbors.length - added.length;
+    setNodeMessage(
+      `${added.length} connected ${added.length === 1 ? 'entry' : 'entries'} kept in the diagram.` +
+        (remaining ? ` ${remaining} more could not fit; clear expanded entries or unpin to make room.` : ''),
+    );
+  }
+  function hideSelected() {
+    if (!selected || eligible.length <= 1) return;
+    const next = eligible.find((entry) => entry.id !== selected.id)!;
+    setHiddenIds((current) => [...current.filter((id) => ids.has(id)), selected.id]);
+    setPinnedIds((current) => current.filter((id) => id !== selected.id && ids.has(id)));
+    setExpandedIds((current) => current.filter((id) => id !== selected.id && ids.has(id)));
+    setSelectedId(next.id);
+    setNodeMessage(`${selected.title} is hidden from the diagram. Its connections remain in the list.`);
+  }
+  function downloadGraph(filename: string, content: string, contentType: string) {
+    const url = URL.createObjectURL(new Blob([content], { type: contentType }));
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
   function exportGraph() {
     const data = {
       universe: workspace.universe.name,
       entries: active.map((entry) => ({ id: entry.id, title: entry.title, type: displayType(entry) })),
       relationships,
     };
-    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = 'mythos-relationship-web.json';
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadGraph('mythos-relationship-web.json', JSON.stringify(data, null, 2), 'application/json');
+  }
+  function exportGraphImage() {
+    if (!selected) return;
+    const image = makeGraphSvg({
+      universe: workspace.universe.name,
+      nodes: shown,
+      links: relationships,
+      positions,
+      focusId: selected.id,
+      view: {
+        x: (900 - viewWidth) / 2 + pan.x,
+        y: (450 - viewHeight) / 2 + pan.y,
+        width: viewWidth,
+        height: viewHeight,
+      },
+    });
+    downloadGraph('mythos-relationship-web.svg', image, 'image/svg+xml;charset=utf-8');
   }
   return (
     <>
@@ -1091,7 +1211,7 @@ export function RelationshipsPage({
                 </label>
                 <label>
                   Focus entry
-                  <select value={selected.id} onChange={(event) => setSelectedId(event.target.value)}>
+                  <select value={selected.id} onChange={(event) => focusGraphEntry(event.target.value)}>
                     {focusOptions.map((entry) => (
                       <option key={entry.id} value={entry.id}>
                         {entry.title}
@@ -1114,7 +1234,93 @@ export function RelationshipsPage({
                 <button className="button button-subtle" onClick={exportGraph}>
                   <ArrowDownToLine size={14} /> Export graph data
                 </button>
+                <button
+                  className="button button-subtle"
+                  onClick={exportGraphImage}
+                  aria-describedby="graph-export-description"
+                >
+                  <ArrowDownToLine size={14} /> Export diagram SVG
+                </button>
               </div>
+              <p id="graph-export-description" className="graph-export-help">
+                The SVG uses a fixed dark palette and contains the diagram&apos;s entry names and types,
+                including nodes outside the zoomed view. Graph data includes all active entry names and types
+                and filtered connections. Neither is a complete backup.
+              </p>
+              <div
+                className="graph-node-controls"
+                role="group"
+                aria-label="Diagram node controls"
+                aria-describedby="graph-node-help"
+              >
+                <button
+                  className="button button-subtle"
+                  disabled={!expandableNeighbors.length || retainedCount >= 11}
+                  onClick={expandSelectedNeighbors}
+                >
+                  Expand connected entries
+                </button>
+                <button
+                  className="button button-subtle"
+                  disabled={!expanded.length}
+                  onClick={() => {
+                    setExpandedIds([]);
+                    setNodeMessage('Expanded entries cleared. Pinned entries are still kept.');
+                  }}
+                >
+                  Clear expanded entries
+                </button>
+                <button
+                  className="button button-subtle"
+                  aria-pressed={selectedPinned}
+                  disabled={!selectedPinned && !expandedSet.has(selected.id) && retainedCount >= 11}
+                  onClick={toggleSelectedPin}
+                >
+                  Pin selected entry
+                </button>
+                <button
+                  className="button button-subtle"
+                  disabled={eligible.length <= 1}
+                  onClick={hideSelected}
+                  title="Keep at least one entry visible in the diagram."
+                >
+                  Hide selected entry
+                </button>
+                <button
+                  className="button button-subtle"
+                  disabled={!hidden.size}
+                  onClick={() => {
+                    setHiddenIds([]);
+                    setNodeMessage('Hidden entries are available in the diagram again.');
+                  }}
+                >
+                  Show hidden entries
+                </button>
+                <span>
+                  {pinned.length} of 11 pinned · {expanded.length} expanded · {hidden.size} hidden
+                </span>
+              </div>
+              <p id="graph-node-help" className="graph-export-help">
+                Expand keeps connected entries visible while you explore. Pins and expanded entries share 11
+                spaces; the selected entry has its own. Expansion uses the current relationship filter, but
+                kept entries stay when the filter changes. These controls reset when you leave the diagram or
+                change archives. Hiding never deletes entries or removes them from the list or graph-data
+                export.
+              </p>
+              <p className="graph-node-status" role="status">
+                {nodeMessage}
+              </p>
+              <details className="graph-type-key">
+                <summary>Diagram type symbols</summary>
+                <ul>
+                  {entryTypes.map((type) => (
+                    <li key={type}>
+                      <span aria-hidden="true">{graphNodeSymbol(type)}</span>{' '}
+                      {type === 'Custom' ? 'Custom types' : type}
+                    </li>
+                  ))}
+                </ul>
+              </details>
               <div className="graph-movement" role="group" aria-label="Graph view controls">
                 <button
                   className="button button-subtle"
@@ -1171,7 +1377,8 @@ export function RelationshipsPage({
               </div>
               <div className="graph-top">
                 <span>
-                  <CircleDot size={15} /> {active.length} ENTRIES <i /> {relationships.length} CONNECTIONS
+                  <CircleDot size={15} /> {shown.length} OF {eligible.length} NODES <i />{' '}
+                  {relationships.length} CONNECTIONS IN LIST
                 </span>
                 <span>SELECT A NODE TO EXPLORE</span>
               </div>
@@ -1249,18 +1456,19 @@ export function RelationshipsPage({
                 })}
                 {shown.map((entry, index) => {
                   const pos = positions.get(entry.id)!;
+                  const shortLabel = graphNodeLabel(entry.title);
                   return (
                     <g
                       key={entry.id}
                       role="button"
                       tabIndex={0}
                       aria-pressed={entry.id === selected.id}
-                      aria-label={`Focus ${entry.title.length > 23 ? `${entry.title.slice(0, 21)}… (full name: ${entry.title})` : entry.title}`}
-                      onClick={() => setSelectedId(entry.id)}
+                      aria-label={`Focus ${shortLabel !== entry.title ? `${shortLabel} (full name: ${entry.title})` : entry.title} · ${displayType(entry)}`}
+                      onClick={() => focusGraphEntry(entry.id)}
                       onKeyDown={(event) => {
                         if (event.key === 'Enter' || event.key === ' ') {
                           event.preventDefault();
-                          setSelectedId(entry.id);
+                          focusGraphEntry(entry.id);
                         }
                       }}
                       className="graph-node"
@@ -1280,15 +1488,7 @@ export function RelationshipsPage({
                         className="graph-node-symbol"
                         aria-hidden="true"
                       >
-                        {entry.type === 'Character'
-                          ? '♙'
-                          : entry.type === 'World'
-                            ? '◇'
-                            : entry.type === 'Artifact'
-                              ? '✧'
-                              : entry.type === 'Event'
-                                ? '◷'
-                                : '✦'}
+                        {graphNodeSymbol(entry.type)}
                       </text>
                       <text
                         x={pos.x}
@@ -1297,16 +1497,16 @@ export function RelationshipsPage({
                         className="graph-node-label"
                         aria-hidden="true"
                       >
-                        {entry.title.length > 23 ? `${entry.title.slice(0, 21)}…` : entry.title}
+                        {shortLabel}
                       </text>
                     </g>
                   );
                 })}
               </svg>
-              {active.length > 12 && (
+              {eligible.length > 12 && (
                 <p className="graph-note">
-                  Showing the selected entry and up to 11 others, prioritizing its connections. All
-                  connections are listed below.
+                  Showing the selected entry and up to 11 others, prioritizing pinned and expanded entries,
+                  then connections. All connections are listed below.
                 </p>
               )}
             </div>
@@ -1330,11 +1530,11 @@ export function RelationshipsPage({
               {links.length ? (
                 <div className="inspector-links">
                   {links.map((link) => {
-                    const other = active.find(
-                      (entry) => entry.id === (link.sourceId === selected.id ? link.targetId : link.sourceId),
+                    const other = entryById.get(
+                      link.sourceId === selected.id ? link.targetId : link.sourceId,
                     );
                     return other ? (
-                      <button key={link.id} onClick={() => setSelectedId(other.id)}>
+                      <button key={link.id} onClick={() => focusGraphEntry(other.id)}>
                         <span className="connection-icon">
                           <TypeIcon type={other.type} size={15} />
                         </span>
@@ -1342,6 +1542,7 @@ export function RelationshipsPage({
                           <strong>{other.title}</strong>
                           <small>
                             {link.sourceId === selected.id ? link.type : `${link.type} · incoming`}
+                            {hidden.has(other.id) ? ' · hidden from diagram' : ''}
                           </small>
                         </span>
                         <ChevronRight size={14} />

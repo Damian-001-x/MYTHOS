@@ -99,6 +99,12 @@ test('keeps formatting and mentions within the notes limit without losing text',
   await editor.getByRole('button', { name: 'Insert Markdown table' }).click();
   await expect(editor.getByRole('alert')).toContainText('at most 50,000 characters');
   await expect(notes).toHaveValue(full);
+  await editor.getByRole('button', { name: 'Insert note callout' }).click();
+  await expect(editor.getByRole('alert')).toContainText('at most 50,000 characters');
+  await expect(notes).toHaveValue(full);
+  await editor.getByRole('button', { name: 'Insert spoiler section' }).click();
+  await expect(editor.getByRole('alert')).toContainText('at most 50,000 characters');
+  await expect(notes).toHaveValue(full);
 
   await notes.fill('hello world');
   await expect(editor.getByRole('alert')).toHaveCount(0);

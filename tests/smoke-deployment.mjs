@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { chromium, expect, request } from '@playwright/test';
 
 // This is intentionally anonymous and read-only: it creates no account, sends
@@ -111,7 +112,9 @@ try {
   const editor = page.getByRole('dialog');
   await editor
     .getByLabel(/Story & notes/)
-    .fill('A **local preview**.\n\n| Role | Name |\n| --- | --- |\n| Keeper | Elowen |');
+    .fill(
+      'A **local preview**.\n\n| Role | Name |\n| --- | --- |\n| Keeper | Elowen |\n\n> [!NOTE]\n> A local callout.\n\n> [!SPOILER]\n> A local spoiler.',
+    );
   await editor.getByText('Preview notes', { exact: true }).click();
   await expect(editor.getByRole('region', { name: 'Notes preview' }).locator('strong')).toHaveText(
     'local preview',
@@ -119,6 +122,12 @@ try {
   await expect(
     editor.getByRole('region', { name: 'Notes preview' }).getByRole('cell', { name: 'Keeper' }),
   ).toBeVisible();
+  const preview = editor.getByRole('region', { name: 'Notes preview' });
+  await expect(preview.getByRole('note')).toContainText('A local callout.');
+  const spoiler = preview.locator('details.markdown-spoiler');
+  await expect(spoiler.getByText('A local spoiler.')).toBeHidden();
+  await spoiler.locator('summary').click();
+  await expect(spoiler.getByText('A local spoiler.')).toBeVisible();
   await editor.getByText('Structured details').click();
   const identity = editor.locator('.detail-template-group').filter({ hasText: 'Identity' });
   await identity.locator('summary').click();
@@ -153,6 +162,25 @@ try {
   );
   await searchDialog.getByRole('button', { name: 'Clear recent searches' }).click();
   await searchDialog.getByRole('button', { name: 'Close dialog' }).click();
+  await page.evaluate(() => {
+    window.location.hash = 'relationships';
+  });
+  const graphControls = page.getByRole('group', { name: 'Diagram node controls' });
+  await graphControls.getByRole('button', { name: 'Expand connected entries' }).click();
+  await expect(graphControls).toContainText('3 expanded');
+  await graphControls.getByRole('button', { name: 'Pin selected entry' }).click();
+  await expect(graphControls).toContainText('1 of 11 pinned');
+  await graphControls.getByRole('button', { name: 'Hide selected entry' }).click();
+  await expect(graphControls).toContainText('1 hidden');
+  const svgDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export diagram SVG' }).click();
+  const svgFile = await svgDownload;
+  expect(svgFile.suggestedFilename()).toBe('mythos-relationship-web.svg');
+  const svg = await readFile(await svgFile.path(), 'utf8');
+  expect(svg).toContain('<svg xmlns="http://www.w3.org/2000/svg"');
+  expect(svg).not.toContain('<title>Elowen Veyr</title>');
+  await graphControls.getByRole('button', { name: 'Show hidden entries' }).click();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   expect(
     await page.evaluate(() => JSON.parse(localStorage.getItem('mythos-codex.workspace.v1') || 'null')),
   ).toEqual(archiveBefore);
@@ -211,7 +239,7 @@ try {
     await api.dispose();
   }
   console.log(
-    'Anonymous deployment smoke passed: welcome, navigation, dashboard, search, Markdown preview, detail prompts, appearance, models, admin denial, and API guards.',
+    'Anonymous deployment smoke passed: welcome, navigation, dashboard, search, Markdown blocks, detail prompts, graph controls and SVG, appearance, models, admin denial, and API guards.',
   );
 } finally {
   await browser.close();

@@ -120,7 +120,28 @@ test('filters, focuses, navigates, and exports the relationship web', async ({ p
   expect(await graph.getAttribute('viewBox')).not.toBe(initial);
   const zoomed = await graph.getAttribute('viewBox');
   await page.getByRole('button', { name: 'Pan graph right' }).click();
-  expect(await graph.getAttribute('viewBox')).not.toBe(zoomed);
+  const panned = await graph.getAttribute('viewBox');
+  expect(panned).not.toBe(zoomed);
+  const svgPromise = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export diagram SVG' }).click();
+  const image = await svgPromise;
+  expect(image.suggestedFilename()).toBe('mythos-relationship-web.svg');
+  const svg = await readFile((await image.path())!, 'utf8');
+  const parsed = await page.evaluate((source) => {
+    const document = new DOMParser().parseFromString(source, 'image/svg+xml');
+    return {
+      errors: document.querySelectorAll('parsererror').length,
+      viewBox: document.documentElement.getAttribute('viewBox'),
+      titles: [...document.querySelectorAll('g > title')].map((title) => title.textContent),
+      activeContent: document.querySelectorAll('script, foreignObject, iframe, image, a').length,
+      lines: document.querySelectorAll('line').length,
+    };
+  }, svg);
+  expect(parsed.errors).toBe(0);
+  expect(parsed.viewBox).toBe(panned);
+  expect(parsed.titles).toContain('Kael Ashborne');
+  expect(parsed.activeContent).toBe(0);
+  expect(parsed.lines).toBe(1);
   await page.getByRole('button', { name: 'Reset view' }).click();
   expect(await graph.getAttribute('viewBox')).toBe(initial);
   const downloadPromise = page.waitForEvent('download');
@@ -129,6 +150,34 @@ test('filters, focuses, navigates, and exports the relationship web', async ({ p
   const exported = JSON.parse(await readFile((await download.path())!, 'utf8'));
   expect(exported.relationships).toHaveLength(1);
   expect(exported.relationships[0].type).toBe('guardian of');
+});
+
+test('the graph image export is keyboard accessible on a narrow light-palette screen', async ({ page }) => {
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: /Parchment/ }).click();
+  await page.getByRole('button', { name: 'Relationship Web', exact: true }).click();
+  await page.setViewportSize({ width: 320, height: 800 });
+  const button = page.getByRole('button', { name: 'Export diagram SVG' });
+  await button.focus();
+  const downloaded = page.waitForEvent('download');
+  await page.keyboard.press('Enter');
+  expect((await downloaded).suggestedFilename()).toBe('mythos-relationship-web.svg');
+  await expect(page.getByText('The SVG uses a fixed dark palette', { exact: false })).toBeVisible();
+  const legend = page.locator('.graph-type-key');
+  await legend.locator('summary').focus();
+  await page.keyboard.press('Enter');
+  await expect(legend.getByRole('listitem')).toHaveCount(9);
+  await expect(legend).toContainText('Custom types');
+  await expect(
+    page.locator('.relationship-graph').getByRole('button', { name: /Elowen Veyr · Character/ }),
+  ).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(
+    results.violations.map(({ id, nodes }) => ({ id, targets: nodes.map((node) => node.target) })),
+  ).toEqual([]);
 });
 
 test('filters the archive by entry type and tag and clears combined filters', async ({ page }) => {

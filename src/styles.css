@@ -2031,6 +2031,7 @@ select,
 }
 .editor-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   margin-bottom: -7px;
@@ -3405,6 +3406,57 @@ select,
   padding: 8px;
   font-size: 11px;
 }
+.graph-export-help {
+  margin: 9px 18px 0;
+  color: var(--appearance-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.graph-node-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 18px 0;
+}
+.graph-node-controls > span {
+  color: var(--appearance-muted);
+  font-size: 11px;
+}
+.graph-node-controls .button[aria-pressed='true'] {
+  border-color: var(--appearance-accent);
+  box-shadow: inset 0 0 0 1px var(--appearance-accent);
+}
+.graph-type-key {
+  margin: 10px 18px 0;
+  color: var(--appearance-text);
+  font-size: 11px;
+}
+.graph-type-key summary {
+  width: fit-content;
+  cursor: pointer;
+}
+.graph-type-key ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 8px 0 0;
+  margin: 0;
+  list-style: none;
+}
+.graph-type-key li span {
+  color: var(--appearance-accent);
+  font-size: 15px;
+}
+.graph-node-status:empty {
+  margin: 0;
+}
+.graph-node-status:not(:empty) {
+  margin: 9px 18px 0;
+  color: var(--appearance-text);
+  font-size: 11px;
+  line-height: 1.5;
+}
 .graph-movement {
   display: flex;
   flex-wrap: wrap;
@@ -4138,4 +4190,60 @@ select,
 }
 .detail-template-prompt:hover {
   background: var(--appearance-accent-wash);
+}
+
+/* Markdown callouts are authored as blockquotes; spoilers are visual only. */
+.markdown-block-help,
+.markdown-format-help {
+  color: var(--appearance-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.markdown-format-help summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--appearance-text);
+}
+.markdown-format-help summary:focus-visible {
+  outline: 2px solid var(--appearance-accent);
+  outline-offset: 3px;
+}
+.markdown-format-help p {
+  margin: 8px 0;
+}
+.markdown-format-help code {
+  color: var(--appearance-text);
+}
+.markdown-callout,
+.markdown-spoiler {
+  min-width: 0;
+  margin: 14px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--appearance-line);
+  border-left: 3px solid var(--appearance-accent);
+  border-radius: 4px;
+  color: var(--appearance-text);
+  background: var(--appearance-raised);
+  overflow-wrap: anywhere;
+}
+.markdown-callout > .markdown-block-title,
+.markdown-spoiler > .markdown-block-title {
+  margin: 0;
+  color: var(--appearance-text);
+  font-weight: 700;
+}
+.markdown-callout > .markdown-block-title + *,
+.markdown-spoiler[open] > .markdown-block-title + * {
+  margin-top: 8px;
+}
+.markdown-callout > :last-child,
+.markdown-spoiler > :last-child {
+  margin-bottom: 0;
+}
+.markdown-spoiler > summary {
+  cursor: pointer;
+}
+.markdown-spoiler > summary:focus-visible {
+  outline: 2px solid var(--appearance-accent);
+  outline-offset: 3px;
 }

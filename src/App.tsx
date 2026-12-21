@@ -1004,7 +1004,7 @@ export default function App() {
             ) : page === 'timeline' ? (
               <TimelinePage {...shared} />
             ) : page === 'relationships' ? (
-              <RelationshipsPage {...shared} onConnect={(id) => setConnectId(id)} />
+              <RelationshipsPage key={searchScope} {...shared} onConnect={(id) => setConnectId(id)} />
             ) : page === 'assistant' ? (
               <AssistantPage workspace={workspace} cloud={cloud} onOpen={openEntry} />
             ) : page === 'admin' ? (

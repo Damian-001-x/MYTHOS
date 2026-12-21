@@ -5,12 +5,14 @@ import {
   BookOpen,
   Check,
   Clock3,
+  EyeOff,
   Heading2,
   Heart,
   ImagePlus,
   Italic,
   Link2,
   List,
+  MessageSquareText,
   Plus,
   RotateCcw,
   Search,
@@ -366,6 +368,30 @@ export function EntryEditor({
       end: position,
     });
   }
+  function insertMarkdownBlock(kind: 'NOTE' | 'SPOILER') {
+    const area = bodyRef.current;
+    if (!area) return;
+    const start = area.selectionStart;
+    const end = area.selectionEnd;
+    const before = form.body.slice(0, start);
+    const after = form.body.slice(end);
+    const lead = !before || before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n';
+    const trail = !after || after.startsWith('\n\n') ? '' : after.startsWith('\n') ? '\n' : '\n\n';
+    const selected =
+      form.body.slice(start, end) || (kind === 'NOTE' ? 'Write a note here.' : 'Write a spoiler here.');
+    const content = selected.replace(/\n/g, '\n> ');
+    const header = `> [!${kind}]\n> `;
+    const selectionStart = lead.length + header.length;
+    replaceBodySelection(
+      `${lead}${header}${content}${trail}`,
+      selectionStart,
+      selectionStart + content.length,
+      {
+        start,
+        end,
+      },
+    );
+  }
   async function upload(file?: File) {
     if (!file) return;
     if (
@@ -644,8 +670,29 @@ export function EntryEditor({
               <button type="button" onClick={() => formatBody('- ', '', 'List item')} aria-label="List item">
                 <List size={16} />
               </button>
-              <button type="button" onClick={insertTable} aria-label="Insert Markdown table">
+              <button
+                type="button"
+                onClick={insertTable}
+                aria-label="Insert Markdown table"
+                title="Insert table"
+              >
                 <Table2 size={16} />
+              </button>
+              <button
+                type="button"
+                onClick={() => insertMarkdownBlock('NOTE')}
+                aria-label="Insert note callout"
+                title="Insert note callout"
+              >
+                <MessageSquareText size={16} />
+              </button>
+              <button
+                type="button"
+                onClick={() => insertMarkdownBlock('SPOILER')}
+                aria-label="Insert spoiler section"
+                title="Insert spoiler section"
+              >
+                <EyeOff size={16} />
               </button>
               <span>MARKDOWN</span>
             </div>
@@ -693,6 +740,17 @@ export function EntryEditor({
               }}
               placeholder="What should your future self know about this?"
             />
+            <p className="markdown-block-help">
+              Callout and spoiler buttons wrap selected text. Spoilers only hide text visually; shared entries
+              and exports still include it.
+            </p>
+            <details className="markdown-format-help">
+              <summary>Callout and spoiler syntax</summary>
+              <p>
+                Put <code>&gt; [!NOTE]</code> on its own line, then start each content line with{' '}
+                <code>&gt;</code>. Replace NOTE with TIP, IMPORTANT, WARNING, CAUTION, or SPOILER as needed.
+              </p>
+            </details>
             <details className="notes-preview" onToggle={(event) => setPreviewOpen(event.currentTarget.open)}>
               <summary>Preview notes</summary>
               {previewOpen && (
