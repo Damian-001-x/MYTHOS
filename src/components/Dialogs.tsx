@@ -1,14 +1,4 @@
-import {
-  lazy,
-  Suspense,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  type FormEvent,
-  type KeyboardEvent,
-} from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
   ArrowRight,
   Bold,
@@ -32,6 +22,7 @@ import { Modal } from './Modal';
 import { EntryImage, Status, TypeIcon } from './Visuals';
 import { CompareWithCurrent, RevisionWorkbench } from './RevisionComparison';
 import { EntryActionMenu } from './EntryActionMenu';
+import { MarkdownNotes } from './MarkdownNotes';
 import { imageMimeFromHeader } from '../lib/images';
 import {
   draftKey,
@@ -59,7 +50,8 @@ import {
   type Workspace,
 } from '../lib/archive';
 
-const ReactMarkdown = lazy(() => import('react-markdown'));
+const notesLimit = 50_000;
+const notesLimitError = 'Story & notes can contain at most 50,000 characters.';
 
 function useGuardedClose(dirty: boolean, onClose: () => void) {
   useEffect(() => {
@@ -124,6 +116,7 @@ export function EntryEditor({
   const [tags, setTags] = useState(recovered?.value.tags ?? form.tags.join(', '));
   const [aliases, setAliases] = useState(recovered?.value.aliases ?? form.aliases.join(', '));
   const [linkTarget, setLinkTarget] = useState('');
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [error, setError] = useState('');
   const [imageLoading, setImageLoading] = useState(false);
   const entryId = entry?.id ?? null;
@@ -297,17 +290,29 @@ export function EntryEditor({
     const saveError = onSave(parsed.data, cleanups);
     if (saveError) setError(saveError);
   }
-  function formatBody(prefix: string, suffix = '', placeholder = 'text') {
+  function replaceBodySelection(replacement: string, selectStart: number, selectEnd: number) {
     const area = bodyRef.current;
     if (!area) return;
     const start = area.selectionStart;
     const end = area.selectionEnd;
-    const selection = form.body.slice(start, end) || placeholder;
-    update('body', `${form.body.slice(0, start)}${prefix}${selection}${suffix}${form.body.slice(end)}`);
+    const next = `${form.body.slice(0, start)}${replacement}${form.body.slice(end)}`;
+    if (next.length > notesLimit) {
+      setError(notesLimitError);
+      area.focus();
+      return;
+    }
+    setError((current) => (current === notesLimitError ? '' : current));
+    update('body', next);
     requestAnimationFrame(() => {
       area.focus();
-      area.setSelectionRange(start + prefix.length, start + prefix.length + selection.length);
+      area.setSelectionRange(start + selectStart, start + selectEnd);
     });
+  }
+  function formatBody(prefix: string, suffix = '', placeholder = 'text') {
+    const area = bodyRef.current;
+    if (!area) return;
+    const selection = form.body.slice(area.selectionStart, area.selectionEnd) || placeholder;
+    replaceBodySelection(`${prefix}${selection}${suffix}`, prefix.length, prefix.length + selection.length);
   }
   async function upload(file?: File) {
     if (!file) return;
@@ -606,16 +611,9 @@ export function EntryEditor({
                   disabled={!linkTarget}
                   onClick={() => {
                     const target = entries.find((item) => item.id === linkTarget);
-                    const textarea = bodyRef.current;
-                    if (!target || !textarea) return;
-                    const start = textarea.selectionStart;
-                    const end = textarea.selectionEnd;
+                    if (!target) return;
                     const mention = `[${target.title.replace(/[\[\]]/g, '')}](#entry:${encodeURIComponent(target.id)})`;
-                    update('body', `${form.body.slice(0, start)}${mention}${form.body.slice(end)}`);
-                    requestAnimationFrame(() => {
-                      textarea.focus();
-                      textarea.setSelectionRange(start + mention.length, start + mention.length);
-                    });
+                    replaceBodySelection(mention, mention.length, mention.length);
                   }}
                 >
                   Insert
@@ -626,11 +624,37 @@ export function EntryEditor({
               id="entry-body"
               ref={bodyRef}
               rows={6}
-              maxLength={50000}
+              maxLength={notesLimit}
               value={form.body}
-              onChange={(e) => update('body', e.target.value)}
+              onChange={(e) => {
+                update('body', e.target.value);
+                if (error === notesLimitError) setError('');
+              }}
               placeholder="What should your future self know about this?"
             />
+            <details className="notes-preview" onToggle={(event) => setPreviewOpen(event.currentTarget.open)}>
+              <summary>Preview notes</summary>
+              {previewOpen && (
+                <>
+                  <p className="notes-preview-help">
+                    Updates as you type. Links are inactive in this preview, and embedded images are omitted.
+                    Save the entry to keep your changes.
+                  </p>
+                  <div
+                    className="detail-body notes-preview-body"
+                    role="region"
+                    aria-label="Notes preview"
+                    tabIndex={0}
+                  >
+                    {form.body ? (
+                      <MarkdownNotes body={form.body} entries={entries} />
+                    ) : (
+                      <p>Nothing to preview yet.</p>
+                    )}
+                  </div>
+                </>
+              )}
+            </details>
           </div>
           <details className="structured-fields field-wide">
             <summary>
@@ -1036,37 +1060,7 @@ export function EntryDetail({
             <h3>THE STORY SO FAR</h3>
             <div className="detail-body">
               {entry.body ? (
-                <Suspense fallback={<span>Loading notes…</span>}>
-                  <ReactMarkdown
-                    components={{
-                      a: ({ href, children }) => {
-                        if (href?.startsWith('#entry:')) {
-                          const target = entries.find(
-                            (item) => `#entry:${encodeURIComponent(item.id)}` === href,
-                          );
-                          return target ? (
-                            <button className="inline-entry-link" onClick={() => onOpenEntry(target.id)}>
-                              {target.title}
-                              {target.archivedAt ? ' (archived)' : ''}
-                            </button>
-                          ) : (
-                            <span className="broken-link">{children} (missing entry)</span>
-                          );
-                        }
-                        return (
-                          <a href={href} target="_blank" rel="noopener noreferrer">
-                            {children}
-                          </a>
-                        );
-                      },
-                      img: ({ alt }) => (
-                        <span className="markdown-image-note">[Image omitted{alt ? `: ${alt}` : ''}]</span>
-                      ),
-                    }}
-                  >
-                    {entry.body}
-                  </ReactMarkdown>
-                </Suspense>
+                <MarkdownNotes body={entry.body} entries={entries} onOpenEntry={onOpenEntry} />
               ) : (
                 'No notes yet. Add the details that make this entry yours.'
               )}

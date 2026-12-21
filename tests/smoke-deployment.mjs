@@ -101,6 +101,19 @@ try {
   const archiveBefore = await page.evaluate(() =>
     JSON.parse(localStorage.getItem('mythos-codex.workspace.v1') || 'null'),
   );
+  await page.getByRole('button', { name: 'New entry', exact: true }).first().click();
+  const editor = page.getByRole('dialog');
+  await editor.getByLabel(/Story & notes/).fill('A **local preview**.');
+  await editor.getByText('Preview notes', { exact: true }).click();
+  await expect(editor.getByRole('region', { name: 'Notes preview' }).locator('strong')).toHaveText(
+    'local preview',
+  );
+  page.once('dialog', (dialog) => dialog.accept());
+  await editor.getByRole('button', { name: 'Close dialog' }).click();
+  await expect(editor).toHaveCount(0);
+  expect(
+    await page.evaluate(() => JSON.parse(localStorage.getItem('mythos-codex.workspace.v1') || 'null')),
+  ).toEqual(archiveBefore);
   await page.evaluate(() => {
     window.location.hash = 'settings';
   });
@@ -156,7 +169,7 @@ try {
     await api.dispose();
   }
   console.log(
-    'Anonymous deployment smoke passed: welcome, mobile layout, appearance, models, admin denial, and API guards.',
+    'Anonymous deployment smoke passed: welcome, mobile layout, search, editor preview, appearance, models, admin denial, and API guards.',
   );
 } finally {
   await browser.close();

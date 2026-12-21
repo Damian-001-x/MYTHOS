@@ -3069,6 +3069,48 @@ select,
 .entry-link-picker + textarea {
   border-radius: 0 0 4px 4px;
 }
+.notes-preview {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--appearance-line);
+  border-radius: 5px;
+  background: var(--appearance-raised);
+}
+.notes-preview summary {
+  color: var(--appearance-text);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+.notes-preview-help {
+  color: var(--appearance-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 10px 0;
+}
+.notes-preview-body {
+  max-height: 22rem;
+  overflow: auto;
+  margin: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--appearance-line);
+  color: var(--appearance-text);
+}
+.notes-preview-body :is(h1, h2, h3, h4, h5, h6) {
+  color: var(--appearance-text);
+}
+.notes-preview-body blockquote {
+  color: var(--appearance-muted);
+  border-color: var(--appearance-line-strong);
+}
+.notes-preview-body :is(code, pre) {
+  background: var(--appearance-surface);
+  color: var(--appearance-text);
+}
+.preview-entry-mention {
+  font-weight: 600;
+  font-style: italic;
+}
 .inline-entry-link {
   display: inline;
   color: #d5b481;
