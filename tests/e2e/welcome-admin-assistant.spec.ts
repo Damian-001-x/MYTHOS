@@ -441,6 +441,13 @@ test('the light palette remains readable in the authorized admin console and con
   await expect(page.getByRole('heading', { name: /Admin console/ })).toBeVisible();
   await expect(page.getByText('private-account@example.invalid')).toBeVisible();
   await wcag(page);
+  const geminiSlot = page
+    .getByRole('region', { name: 'AI provider keys' })
+    .locator('details')
+    .filter({ hasText: 'Google · primary' });
+  await geminiSlot.locator('summary').click();
+  await wcag(page);
+  await geminiSlot.locator('summary').click();
   await page.getByRole('button', { name: 'Prepare this snapshot for review' }).click();
   await wcag(page);
   await page.getByRole('button', { name: 'Assistant', exact: true }).click();

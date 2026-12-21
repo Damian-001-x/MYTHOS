@@ -61,7 +61,7 @@ const edgeErrors = new Set([
   'The assistant is unavailable right now. Please try again later.',
 ]);
 
-async function requestVaultAssistant(origin, publicKey, token, body) {
+async function requestVaultAssistant(origin, publicKey, token, body, expectedModel) {
   const response = await fetch(`${origin}/functions/v1/mythos-ai`, {
     method: 'POST',
     headers: {
@@ -86,8 +86,7 @@ async function requestVaultAssistant(origin, publicKey, token, body) {
     !payload.answer.trim() ||
     payload.answer.length > 12_000 ||
     payload.profile !== body.profile ||
-    typeof payload.model !== 'string' ||
-    payload.model.length > 100 ||
+    payload.model !== expectedModel ||
     !Number.isInteger(payload.remaining) ||
     payload.remaining < 0 ||
     payload.remaining > 9
@@ -193,7 +192,7 @@ export default async function handler(req, res) {
     if (config.source === 'vault') {
       // The worker repeats authentication, policy, and quota checks and never
       // returns the stored key. Never fall back if the selected worker fails.
-      const result = await requestVaultAssistant(url.origin, publicKey, token, body);
+      const result = await requestVaultAssistant(url.origin, publicKey, token, body, config.model);
       return res.status(result.status).json(result.payload);
     }
     const { data: quota, error: quotaError } = await client.rpc('mythos_claim_ai_request_for_provider', {

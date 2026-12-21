@@ -338,6 +338,20 @@ describe('multi-model AI server endpoint', () => {
     expect(res.code).toBe(502);
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(res.body)).not.toMatch(/secret provider detail|server-only-key/);
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        answer: 'Unexpected model',
+        remaining: 8,
+        profile: 'gemini-primary',
+        model: 'gemini-changed',
+      }),
+    } as Response);
+    res = response();
+    await handler(request(), res);
+    expect(res.code).toBe(502);
+    expect(JSON.stringify(res.body)).not.toContain('Unexpected model');
   });
 
   it('does not relay provider errors or automatically try another provider', async () => {
