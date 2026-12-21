@@ -3,8 +3,27 @@ import { searchEntries, type Entry, type Relationship } from './archive';
 // Advanced queries are opt-in so ordinary search, including existing saved
 // views, keeps its literal substring behavior. A saved query remains plain text
 // in the existing archive format and can be backed up or synced unchanged.
-type Field = 'text' | 'title' | 'alias' | 'tag' | 'type' | 'status' | 'field' | 'linked' | 'link' | 'has';
-type Clause = { field: Field; value: string; exclude: boolean; detailLabel?: string };
+type Field =
+  | 'text'
+  | 'title'
+  | 'alias'
+  | 'tag'
+  | 'type'
+  | 'status'
+  | 'field'
+  | 'linked'
+  | 'link'
+  | 'has'
+  | 'created'
+  | 'updated';
+type DateComparison = '=' | '<' | '<=' | '>' | '>=';
+type Clause = {
+  field: Field;
+  value: string;
+  exclude: boolean;
+  detailLabel?: string;
+  comparison?: DateComparison;
+};
 type Parsed = { advanced: false } | { advanced: true; clauses: Clause[]; error: string | null };
 
 const fields = new Set<Field>([
@@ -18,6 +37,8 @@ const fields = new Set<Field>([
   'linked',
   'link',
   'has',
+  'created',
+  'updated',
 ]);
 const presence = new Set(['image', 'links', 'notes', 'details', 'aliases', 'revisions']);
 const normalize = (value: string) => value.trim().toLocaleLowerCase();
@@ -77,6 +98,19 @@ export function parseAdvancedSearch(query: string): Parsed {
         return invalid('For a detail, use field:"label=value" with both a label and a value.');
       }
       clauses.push({ field, value: detailValue, detailLabel: label, exclude });
+    } else if (field === 'created' || field === 'updated') {
+      const date = /^(<=|>=|<|>|=)?(\d{4}-\d{2}-\d{2})$/.exec(value);
+      const day = date?.[2];
+      const parsedDay = day ? new Date(`${day}T00:00:00.000Z`) : null;
+      if (
+        !day ||
+        !parsedDay ||
+        !Number.isFinite(parsedDay.getTime()) ||
+        parsedDay.toISOString().slice(0, 10) !== day
+      ) {
+        return invalid('Use a valid UTC date as created:>=YYYY-MM-DD or updated:<YYYY-MM-DD.');
+      }
+      clauses.push({ field, value: day, comparison: (date?.[1] || '=') as DateComparison, exclude });
     } else {
       clauses.push({ field: field as Field, value, exclude });
     }
@@ -119,6 +153,24 @@ export function searchArchiveQuery(entries: Entry[], relationships: Relationship
         );
       case 'status':
         return normalize(entry.status) === value;
+      case 'created':
+      case 'updated': {
+        // Workspace timestamps are validated ISO UTC strings. Compare calendar
+        // days rather than local time so saved views behave the same everywhere.
+        const day = (clause.field === 'created' ? entry.createdAt : entry.updatedAt).slice(0, 10);
+        switch (clause.comparison) {
+          case '<':
+            return day < value;
+          case '<=':
+            return day <= value;
+          case '>':
+            return day > value;
+          case '>=':
+            return day >= value;
+          default:
+            return day === value;
+        }
+      }
       case 'field':
         return entry.fields.some(
           (detail) => normalize(detail.label) === clause.detailLabel && includes(detail.value, value),

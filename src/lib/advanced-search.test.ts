@@ -80,6 +80,27 @@ describe('advanced archive search', () => {
     expect(workspace).toEqual(before);
   });
 
+  it('filters UTC creation and edit calendar days with inclusive, exclusive, exact, and excluded comparisons', () => {
+    const workspace = createSampleWorkspace();
+    const [first, second, third] = workspace.entries;
+    first.createdAt = '2024-02-29T23:59:59.999Z';
+    first.updatedAt = '2024-03-01T00:00:00.000Z';
+    second.createdAt = '2024-03-01T00:00:00.000Z';
+    second.updatedAt = '2024-03-02T23:59:59.999Z';
+    third.createdAt = '2024-03-02T00:00:00.000Z';
+    third.updatedAt = '2024-03-03T00:00:00.000Z';
+    const before = structuredClone(workspace);
+    const find = (query: string) =>
+      searchArchiveQuery(workspace.entries, workspace.relationships, query).entries.map((entry) => entry.id);
+
+    expect(find('? created:2024-02-29')).toEqual([first.id]);
+    expect(find('? created:=2024-03-01')).toEqual([second.id]);
+    expect(find('? created:>=2024-02-29 created:<=2024-03-01 updated:<2024-03-02')).toEqual([first.id]);
+    expect(find('? created:>2024-02-29 created:<2024-03-03 -updated:>=2024-03-03')).toEqual([second.id]);
+    expect(find('? updated:>=2024-03-03 updated:<=2024-03-03')).toEqual([third.id]);
+    expect(workspace).toEqual(before);
+  });
+
   it('reports malformed or unsupported conditions rather than silently broadening results', () => {
     const workspace = createSampleWorkspace();
     for (const query of [
@@ -91,6 +112,13 @@ describe('advanced archive search', () => {
       '? unknown:value',
       '? has:secret',
       '? title:"unclosed',
+      '? created:2023-02-29',
+      '? created:2024-13-01',
+      '? created:2024-2-01',
+      '? updated:>=2024-04-31',
+      '? updated:>=',
+      '? updated:=>2024-01-01',
+      '? created:2024-01-01T12:00:00Z',
       `? ${Array(17).fill('tag:x').join(' ')}`,
       `? title:${'x'.repeat(201)}`,
     ]) {

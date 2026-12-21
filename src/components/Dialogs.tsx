@@ -14,6 +14,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Table2,
   Trash2,
   Upload,
   X,
@@ -290,11 +291,16 @@ export function EntryEditor({
     const saveError = onSave(parsed.data, cleanups);
     if (saveError) setError(saveError);
   }
-  function replaceBodySelection(replacement: string, selectStart: number, selectEnd: number) {
+  function replaceBodySelection(
+    replacement: string,
+    selectStart: number,
+    selectEnd: number,
+    range?: { start: number; end: number },
+  ) {
     const area = bodyRef.current;
     if (!area) return;
-    const start = area.selectionStart;
-    const end = area.selectionEnd;
+    const start = range?.start ?? area.selectionStart;
+    const end = range?.end ?? area.selectionEnd;
     const next = `${form.body.slice(0, start)}${replacement}${form.body.slice(end)}`;
     if (next.length > notesLimit) {
       setError(notesLimitError);
@@ -313,6 +319,21 @@ export function EntryEditor({
     if (!area) return;
     const selection = form.body.slice(area.selectionStart, area.selectionEnd) || placeholder;
     replaceBodySelection(`${prefix}${selection}${suffix}`, prefix.length, prefix.length + selection.length);
+  }
+  function insertTable() {
+    const area = bodyRef.current;
+    if (!area) return;
+    // Insert after a selection rather than replacing and losing the selected notes.
+    const position = area.selectionEnd;
+    const before = form.body.slice(0, position);
+    const after = form.body.slice(position);
+    const lead = !before || before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n';
+    const trail = !after || after.startsWith('\n\n') ? '' : after.startsWith('\n') ? '\n' : '\n\n';
+    const template = '| Heading | Heading |\n| --- | --- |\n| Cell | Cell |';
+    replaceBodySelection(`${lead}${template}${trail}`, lead.length + 2, lead.length + 9, {
+      start: position,
+      end: position,
+    });
   }
   async function upload(file?: File) {
     if (!file) return;
@@ -586,6 +607,9 @@ export function EntryEditor({
               <button type="button" onClick={() => formatBody('- ', '', 'List item')} aria-label="List item">
                 <List size={16} />
               </button>
+              <button type="button" onClick={insertTable} aria-label="Insert Markdown table">
+                <Table2 size={16} />
+              </button>
               <span>MARKDOWN</span>
             </div>
             {entries.some((item) => !item.archivedAt && item.id !== entry?.id) && (
@@ -844,10 +868,16 @@ export function EntryEditor({
 
 export function SearchDialog({
   workspace,
+  recentSearches,
+  onRememberSearch,
+  onClearRecent,
   onClose,
   onOpenEntry,
 }: {
   workspace: Workspace;
+  recentSearches: string[];
+  onRememberSearch: (query: string) => void;
+  onClearRecent: () => void;
   onClose: () => void;
   onOpenEntry: (id: string) => void;
 }) {
@@ -862,28 +892,72 @@ export function SearchDialog({
     b.updatedAt.localeCompare(a.updatedAt),
   );
   const results = matches.slice(0, 12);
+  const closeSearch = () => {
+    onRememberSearch(query);
+    onClose();
+  };
   return (
-    <Modal title="Search your archive" eyebrow="FIND A THREAD" onClose={onClose}>
+    <Modal title="Search your archive" eyebrow="FIND A THREAD" onClose={closeSearch}>
       <div className="search-dialog-body">
         <div className="search-field-large">
           <Search size={19} />
           <input
             ref={searchInput}
             value={query}
+            maxLength={500}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Search names, notes, tags, or connections…"
             aria-label="Search archive"
           />
           <kbd>ESC</kbd>
         </div>
+        {!query.trim() && recentSearches.length > 0 && (
+          <section className="recent-searches" aria-labelledby="recent-searches-heading">
+            <div className="recent-searches-heading">
+              <h3 id="recent-searches-heading">Recent searches</h3>
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => {
+                  onClearRecent();
+                  searchInput.current?.focus();
+                }}
+              >
+                Clear recent searches
+              </button>
+            </div>
+            <p>Only in this tab while this archive is open; cleared on reload or account change.</p>
+            <div className="recent-search-list">
+              {recentSearches.map((term) => (
+                <button
+                  type="button"
+                  key={term.toLocaleLowerCase()}
+                  onClick={() => {
+                    setQuery(term);
+                    searchInput.current?.focus();
+                  }}
+                >
+                  {term}
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
         <p className="result-label" role="status">
-          {query
+          {query.trim()
             ? `${matches.length} ${matches.length === 1 ? 'RESULT' : 'RESULTS'}${matches.length > 12 ? ' · SHOWING FIRST 12' : ''}`
             : 'RECENTLY UPDATED'}
         </p>
         <div className="search-results">
           {results.map((entry) => (
-            <button key={entry.id} onClick={() => onOpenEntry(entry.id)} className="search-result">
+            <button
+              key={entry.id}
+              onClick={() => {
+                onRememberSearch(query);
+                onOpenEntry(entry.id);
+              }}
+              className="search-result"
+            >
               <div className="search-result-thumb">
                 <EntryImage entry={entry} />
               </div>

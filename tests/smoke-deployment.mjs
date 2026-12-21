@@ -101,16 +101,50 @@ try {
   const archiveBefore = await page.evaluate(() =>
     JSON.parse(localStorage.getItem('mythos-codex.workspace.v1') || 'null'),
   );
+  const createdDay = archiveBefore.entries.find((entry) => entry.id === 'el-01').createdAt.slice(0, 10);
+  await page.getByLabel('Search All entries').fill(`? title:Elowen created:${createdDay}`);
+  await expect(page.locator('.entry-card-main')).toHaveCount(1);
+  await page.getByLabel('Search All entries').fill('? created:2023-02-29');
+  await expect(page.getByRole('status').filter({ hasText: 'valid UTC date' })).toBeVisible();
+  await expect(page.locator('.entry-card-main')).toHaveCount(0);
   await page.getByRole('button', { name: 'New entry', exact: true }).first().click();
   const editor = page.getByRole('dialog');
-  await editor.getByLabel(/Story & notes/).fill('A **local preview**.');
+  await editor
+    .getByLabel(/Story & notes/)
+    .fill('A **local preview**.\n\n| Role | Name |\n| --- | --- |\n| Keeper | Elowen |');
   await editor.getByText('Preview notes', { exact: true }).click();
   await expect(editor.getByRole('region', { name: 'Notes preview' }).locator('strong')).toHaveText(
     'local preview',
   );
+  await expect(
+    editor.getByRole('region', { name: 'Notes preview' }).getByRole('cell', { name: 'Keeper' }),
+  ).toBeVisible();
   page.once('dialog', (dialog) => dialog.accept());
   await editor.getByRole('button', { name: 'Close dialog' }).click();
   await expect(editor).toHaveCount(0);
+
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await page.getByRole('button', { name: 'Collapse navigation' }).click();
+  await expect(page.locator('#archive-navigation')).toHaveCSS('width', '72px');
+  await page.getByRole('button', { name: 'Expand navigation' }).click();
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.evaluate(() => {
+    window.location.hash = 'overview';
+  });
+  await expect(page.getByRole('region', { name: 'Favorite entries' })).toContainText('Elowen Veyr');
+  await expect(page.getByRole('region', { name: 'Draft entries' })).toContainText('Kael Ashborne');
+  await expect(page.getByRole('region', { name: 'Recently created' })).toBeVisible();
+  await page.getByRole('button', { name: 'Search archive', exact: true }).click();
+  let searchDialog = page.getByRole('dialog', { name: 'Search your archive' });
+  await searchDialog.getByRole('textbox', { name: 'Search archive' }).fill('local smoke search');
+  await searchDialog.getByRole('button', { name: 'Close dialog' }).click();
+  await page.getByRole('button', { name: 'Search archive', exact: true }).click();
+  searchDialog = page.getByRole('dialog', { name: 'Search your archive' });
+  await expect(searchDialog.getByRole('region', { name: 'Recent searches' })).toContainText(
+    'local smoke search',
+  );
+  await searchDialog.getByRole('button', { name: 'Clear recent searches' }).click();
+  await searchDialog.getByRole('button', { name: 'Close dialog' }).click();
   expect(
     await page.evaluate(() => JSON.parse(localStorage.getItem('mythos-codex.workspace.v1') || 'null')),
   ).toEqual(archiveBefore);
@@ -169,7 +203,7 @@ try {
     await api.dispose();
   }
   console.log(
-    'Anonymous deployment smoke passed: welcome, mobile layout, search, editor preview, appearance, models, admin denial, and API guards.',
+    'Anonymous deployment smoke passed: welcome, navigation, dashboard, search, Markdown preview, appearance, models, admin denial, and API guards.',
   );
 } finally {
   await browser.close();

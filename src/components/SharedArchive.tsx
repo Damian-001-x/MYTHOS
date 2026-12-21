@@ -4,7 +4,7 @@ import { displayType } from '../lib/archive';
 import { readShare, type SharedArchive as SharedArchiveData } from '../lib/sharing';
 import { MythosMark, Status, TypeIcon } from './Visuals';
 
-const ReactMarkdown = lazy(() => import('react-markdown'));
+const MarkdownEngine = lazy(() => import('./MarkdownEngine'));
 
 export default function SharedArchive({ token }: { token: string }) {
   const [archive, setArchive] = useState<SharedArchiveData | null>(null);
@@ -117,7 +117,8 @@ export default function SharedArchive({ token }: { token: string }) {
                     {entry.body && (
                       <div className="shared-markdown">
                         <Suspense fallback={<p>Loading notes…</p>}>
-                          <ReactMarkdown
+                          <MarkdownEngine
+                            body={entry.body}
                             components={{
                               img: () => null,
                               a: ({ href, children }) =>
@@ -129,9 +130,7 @@ export default function SharedArchive({ token }: { token: string }) {
                                   <span>{children}</span>
                                 ),
                             }}
-                          >
-                            {entry.body}
-                          </ReactMarkdown>
+                          />
                         </Suspense>
                       </div>
                     )}

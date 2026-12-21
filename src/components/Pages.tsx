@@ -89,7 +89,37 @@ interface SharedProps {
 
 export function Overview({ workspace, onOpen, onFavorite, onCreate, onNavigate }: SharedProps) {
   const active = workspace.entries.filter((entry) => !entry.archivedAt);
-  const recent = [...active].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 3);
+  const byRecentEdit = [...active].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const recent = byRecentEdit.slice(0, 3);
+  const favoriteEntries = byRecentEdit.filter((entry) => entry.favorite);
+  const draftEntries = byRecentEdit.filter((entry) => entry.status === 'Draft');
+  const newEntries = [...active].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const dashboardLists = [
+    {
+      key: 'favorites',
+      eyebrow: 'CLOSE AT HAND',
+      title: 'Favorite entries',
+      entries: favoriteEntries,
+      empty: 'Favorite an entry to keep it close at hand.',
+      detail: (entry: Entry) => displayType(entry),
+    },
+    {
+      key: 'drafts',
+      eyebrow: 'STORIES IN PROGRESS',
+      title: 'Draft entries',
+      entries: draftEntries,
+      empty: 'Saved entries marked Draft will appear here.',
+      detail: (entry: Entry) => `Updated · ${formatRelative(entry.updatedAt)}`,
+    },
+    {
+      key: 'created',
+      eyebrow: 'NEW IN YOUR ARCHIVE',
+      title: 'Recently created',
+      entries: newEntries,
+      empty: 'New entries will appear here.',
+      detail: (entry: Entry) => `Created · ${formatRelative(entry.createdAt)}`,
+    },
+  ];
   const activeIds = new Set(active.map((entry) => entry.id));
   const linkCount = workspace.relationships.filter(
     (link) => activeIds.has(link.sourceId) && activeIds.has(link.targetId),
@@ -284,6 +314,49 @@ export function Overview({ workspace, onOpen, onFavorite, onCreate, onNavigate }
               <p className="empty-inline">Your recent edits will appear here.</p>
             )}
           </div>
+          {dashboardLists.map((list) => (
+            <section
+              className="aside-card activity-card dashboard-list"
+              key={list.key}
+              aria-labelledby={`overview-${list.key}`}
+            >
+              <div className="aside-heading">
+                <div>
+                  <p className="eyebrow">{list.eyebrow}</p>
+                  <h3 id={`overview-${list.key}`}>{list.title}</h3>
+                </div>
+                <span className="dashboard-list-count">
+                  <span className="sr-only">Total entries: </span>
+                  {list.entries.length}
+                </span>
+              </div>
+              {list.entries.length ? (
+                <>
+                  <div className="activity-list">
+                    {list.entries.slice(0, 3).map((entry) => (
+                      <button key={entry.id} onClick={() => onOpen(entry.id)}>
+                        <span className="activity-thumb">
+                          <EntryImage entry={entry} />
+                        </span>
+                        <span className="activity-copy">
+                          <strong>{entry.title}</strong>
+                          <small>{list.detail(entry)}</small>
+                        </span>
+                        <ChevronRight size={14} aria-hidden="true" />
+                      </button>
+                    ))}
+                  </div>
+                  {list.entries.length > 3 && (
+                    <p className="dashboard-list-more">
+                      Showing 3 of {list.entries.length}. Find more in All entries.
+                    </p>
+                  )}
+                </>
+              ) : (
+                <p className="empty-inline dashboard-list-empty">{list.empty}</p>
+              )}
+            </section>
+          ))}
         </aside>
       </div>
     </>
@@ -479,8 +552,14 @@ export function ArchivePage({
           Fields: <code>text:</code>, <code>title:</code>, <code>alias:</code>, <code>tag:</code>,{' '}
           <code>type:</code>, <code>status:</code>, <code>field:</code>, <code>linked:</code>,{' '}
           <code>link:</code> (connection type), and <code>has:</code> (image, links, notes, details, aliases,
-          revisions). Tag, type, status, detail label, and connection type match exactly; other values match
-          part of the text. Searches are case-insensitive. Saved views keep the query.
+          revisions). Tag, type, status, detail label, and connection type match exactly; other text values
+          match part of the text. Searches are case-insensitive. Saved views keep the query.
+        </p>
+        <p>
+          Filter creation or edit dates using UTC calendar days:{' '}
+          <code>? created:&gt;=2026-01-01 updated:&lt;=2026-12-31</code>. Use <code>=</code> or no comparison
+          for one day, and <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>, or <code>&gt;=</code> for
+          before or after.
         </p>
       </details>
       {search.error && (

@@ -228,3 +228,46 @@ test('the save-view form is accessible and fits a narrow viewport', async ({ pag
   ).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+test('filters UTC creation and edit dates and restores the conditions from a saved view', async ({
+  page,
+}) => {
+  await page.evaluate((key) => {
+    const archive = JSON.parse(localStorage.getItem(key)!);
+    for (const entry of archive.entries) {
+      entry.createdAt = '2020-01-01T00:00:00.000Z';
+      entry.updatedAt = '2020-01-01T00:00:00.000Z';
+    }
+    const first = archive.entries.find((entry: { id: string }) => entry.id === 'el-01');
+    first.createdAt = '2024-02-29T23:59:59.999Z';
+    first.updatedAt = '2024-03-01T00:00:00.000Z';
+    const second = archive.entries.find((entry: { id: string }) => entry.id === 'el-02');
+    second.createdAt = '2024-03-01T00:00:00.000Z';
+    second.updatedAt = '2024-03-02T00:00:00.000Z';
+    localStorage.setItem(key, JSON.stringify(archive));
+  }, archiveKey);
+  await page.reload();
+  const query = '? created:>=2024-02-29 created:<=2024-03-01 updated:<2024-03-02';
+  await page.getByText('Advanced search tips').click();
+  await expect(page.getByText(/UTC calendar days/)).toBeVisible();
+  await page.getByLabel('Search All entries').fill(query);
+  await expect(page.locator('.entry-card-main')).toHaveCount(1);
+  await expect(page.getByRole('heading', { name: 'Elowen Veyr' })).toBeVisible();
+  let views = page.getByRole('region', { name: 'Saved views' });
+  await views.getByRole('button', { name: 'Save current view' }).click();
+  await views.getByRole('textbox', { name: 'Name for saved view' }).fill('Leap-day edits');
+  await views.getByRole('button', { name: 'Save view', exact: true }).click();
+  await page.getByLabel('Search All entries').fill('? created:2023-02-29');
+  await expect(page.getByRole('status').filter({ hasText: 'valid UTC date' })).toBeVisible();
+  await expect(page.locator('.entry-card-main')).toHaveCount(0);
+  await views.getByRole('button', { name: 'Restore view' }).click();
+  await expect(page.getByLabel('Search All entries')).toHaveValue(query);
+  await page.reload();
+  views = page.getByRole('region', { name: 'Saved views' });
+  await views
+    .getByRole('combobox', { name: 'Saved view for this page' })
+    .selectOption({ label: 'Leap-day edits' });
+  await expect(page.getByLabel('Search All entries')).toHaveValue(query);
+  await expect(page.locator('.entry-card-main')).toHaveCount(1);
+  await expect(page.getByRole('heading', { name: 'Elowen Veyr' })).toBeVisible();
+});

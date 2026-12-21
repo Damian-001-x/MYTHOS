@@ -489,3 +489,37 @@ test('publishes only selected entries as a revocable, anonymous read-only snapsh
   await page.goto(link);
   await expect(page.getByRole('heading', { name: 'Link unavailable' })).toBeVisible();
 });
+
+test('clears in-memory recent searches when the signed-in account changes', async ({ page }) => {
+  await mockCloud(page);
+  page.on('dialog', (dialog) => dialog.accept());
+  await openLocalArchive(page, '/#settings');
+  const remember = async (term: string) => {
+    await page.keyboard.press('Control+k');
+    const search = page.getByRole('dialog', { name: 'Search your archive' });
+    await search.getByRole('textbox', { name: 'Search archive' }).fill(term);
+    await page.keyboard.press('Escape');
+  };
+  const expectNoRecents = async () => {
+    await page.keyboard.press('Control+k');
+    const search = page.getByRole('dialog', { name: 'Search your archive' });
+    await expect(search.getByRole('textbox', { name: 'Search archive' })).toBeVisible();
+    await expect(search.getByRole('region', { name: 'Recent searches' })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+  };
+  await remember('guest-private-query');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByText(`Signed in as ${user.email}`)).toBeVisible();
+  await expectNoRecents();
+  await remember('member-private-query');
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+  await expectNoRecents();
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByText(`Signed in as ${user.email}`)).toBeVisible();
+  await expectNoRecents();
+});

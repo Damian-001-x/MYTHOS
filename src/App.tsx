@@ -12,6 +12,8 @@ import {
   LayoutDashboard,
   Link2,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   PawPrint,
   PenLine,
   Plus,
@@ -71,6 +73,17 @@ import {
   type SavedView,
   type Workspace,
 } from './lib/archive';
+
+// This is a browser-only interface preference, never part of an archive or backup.
+const NAVIGATION_PREFERENCE_KEY = 'mythos-codex.navigation-compact.v1';
+
+function loadCompactNavigation(): boolean {
+  try {
+    return localStorage.getItem(NAVIGATION_PREFERENCE_KEY) === 'compact';
+  } catch {
+    return false;
+  }
+}
 
 const validPages: Page[] = [
   'overview',
@@ -260,7 +273,11 @@ function Sidebar({
               <ChevronDown size={14} />
             </button>
           </div>
-          <button className="universe-switcher" onClick={onEditUniverse}>
+          <button
+            className="universe-switcher"
+            onClick={onEditUniverse}
+            title={`Edit universe: ${workspace.universe.name}`}
+          >
             <span className="universe-avatar">
               <img src="/images/realm-hero.webp" alt="" />
             </span>
@@ -279,6 +296,7 @@ function Sidebar({
                     key={id}
                     className={`nav-item ${page === id ? 'active' : ''}`}
                     aria-current={page === id ? 'page' : undefined}
+                    title={label}
                     onClick={() => onNavigate(id)}
                   >
                     <Icon size={17} strokeWidth={1.5} />
@@ -297,6 +315,7 @@ function Sidebar({
                   <button
                     className={`nav-item ${page === 'admin' ? 'active' : ''}`}
                     aria-current={page === 'admin' ? 'page' : undefined}
+                    title="Admin console"
                     onClick={() => onNavigate('admin')}
                   >
                     <ShieldCheck size={17} strokeWidth={1.5} />
@@ -308,7 +327,7 @@ function Sidebar({
           </nav>
         </div>
         <div className="sidebar-bottom">
-          <button className="sidebar-help" onClick={() => onNavigate('settings')}>
+          <button className="sidebar-help" onClick={() => onNavigate('settings')} title="Settings & backups">
             <span className="help-icon">
               <CircleHelp size={17} />
             </span>
@@ -343,8 +362,13 @@ export default function App() {
   const pendingDraftCleanup = useRef(new Map<string, DraftCleanup & { entryId: string; snapshot: string }>());
   const [page, setPage] = useState<Page>(currentPage);
   const [mobileNav, setMobileNav] = useState(false);
+  const [compactNavigation, setCompactNavigation] = useState(loadCompactNavigation);
   const menuRef = useRef<HTMLButtonElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [recentSearches, setRecentSearches] = useState<{ scope: string; terms: string[] }>({
+    scope: '',
+    terms: [],
+  });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editor, setEditor] = useState<{
     entry?: Entry;
@@ -373,6 +397,14 @@ export default function App() {
   const storageBlocked = recovery !== null || storageConflict || !!storageError;
   const cloud = useCloudArchive(workspace, storageBlocked, replaceFromCloud);
   const adminAccess = useAdminAccess(cloud.session);
+  const searchScope = `${draftScope}:${cloud.session?.user.id ?? 'local'}`;
+  const visibleRecentSearches = recentSearches.scope === searchScope ? recentSearches.terms : [];
+
+  // Recent searches exist only in memory. Never carry them across a universe or
+  // account change, even if a search dialog happens to be open at the time.
+  useEffect(() => {
+    setRecentSearches({ scope: searchScope, terms: [] });
+  }, [searchScope]);
 
   const notify = useCallback((message: string) => {
     setToast(message);
@@ -512,7 +544,25 @@ export default function App() {
     desktop.addEventListener('change', onResize);
     return () => desktop.removeEventListener('change', onResize);
   }, []);
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== NAVIGATION_PREFERENCE_KEY) return;
+      if (event.newValue === 'compact') setCompactNavigation(true);
+      else if (event.newValue === 'expanded' || event.newValue === null) setCompactNavigation(false);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
+  const toggleCompactNavigation = () => {
+    const next = !compactNavigation;
+    setCompactNavigation(next);
+    try {
+      localStorage.setItem(NAVIGATION_PREFERENCE_KEY, next ? 'compact' : 'expanded');
+    } catch {
+      // A blocked preference store should not disable navigation in this tab.
+    }
+  };
   const navigate = (next: Page) => {
     setPage(next);
     window.location.hash = next;
@@ -522,6 +572,19 @@ export default function App() {
   const openEntry = (id: string) => {
     setSearchOpen(false);
     setSelectedId(id);
+  };
+  const rememberSearch = (value: string) => {
+    const term = value.trim();
+    if (!term) return;
+    setRecentSearches((current) => ({
+      scope: searchScope,
+      terms: [
+        term,
+        ...(current.scope === searchScope
+          ? current.terms.filter((item) => item.toLocaleLowerCase() !== term.toLocaleLowerCase())
+          : []),
+      ].slice(0, 5),
+    }));
   };
   const createEntry = (type: EntryType = 'Character') => setEditor({ type });
   const toggleFavorite = (id: string) =>
@@ -821,7 +884,7 @@ export default function App() {
     onExportCsv: exportCsv,
   };
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${compactNavigation ? 'navigation-compact' : ''}`}>
       <a
         className="skip-link"
         href="#main-content"
@@ -859,6 +922,16 @@ export default function App() {
               aria-expanded={mobileNav}
             >
               <Menu size={21} />
+            </button>
+            <button
+              className="icon-button desktop-nav-toggle"
+              onClick={toggleCompactNavigation}
+              aria-label={compactNavigation ? 'Expand navigation' : 'Collapse navigation'}
+              title={compactNavigation ? 'Expand navigation' : 'Collapse navigation'}
+              aria-controls="archive-navigation"
+              aria-expanded={!compactNavigation}
+            >
+              {compactNavigation ? <PanelLeftOpen size={20} /> : <PanelLeftClose size={20} />}
             </button>
             <span className="breadcrumb-root">MY WORKSPACE</span>
             <ChevronDown className="breadcrumb-chevron" size={13} />
@@ -972,7 +1045,15 @@ export default function App() {
         </footer>
       </div>
       {searchOpen && (
-        <SearchDialog workspace={workspace} onClose={() => setSearchOpen(false)} onOpenEntry={openEntry} />
+        <SearchDialog
+          key={searchScope}
+          workspace={workspace}
+          recentSearches={visibleRecentSearches}
+          onRememberSearch={rememberSearch}
+          onClearRecent={() => setRecentSearches({ scope: searchScope, terms: [] })}
+          onClose={() => setSearchOpen(false)}
+          onOpenEntry={openEntry}
+        />
       )}
       {selected && !editor && !connectId && (
         <EntryDetail

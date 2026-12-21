@@ -1081,6 +1081,29 @@ img.image-character {
   color: #8d867e;
   font-size: 9px;
 }
+.dashboard-list-count {
+  color: var(--appearance-text);
+  background: var(--appearance-raised);
+  border: 1px solid var(--appearance-line);
+  border-radius: 999px;
+  padding: 3px 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.dashboard-list .activity-copy strong {
+  color: var(--appearance-text);
+}
+.dashboard-list .activity-copy small,
+.dashboard-list-more,
+.dashboard-list-empty {
+  color: var(--appearance-muted);
+}
+.dashboard-list-more,
+.dashboard-list-empty {
+  margin: 10px 0 6px;
+  font-size: 12px;
+  line-height: 1.5;
+}
 .app-footer {
   display: flex;
   justify-content: space-between;
@@ -2287,6 +2310,32 @@ select,
   overflow-x: auto;
   padding: 10px;
   background: #131316;
+}
+.markdown-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 12px 0;
+  border: 1px solid var(--appearance-line);
+  border-radius: 4px;
+}
+.markdown-table-scroll table {
+  width: 100%;
+  min-width: max-content;
+  border-collapse: collapse;
+  font: inherit;
+  color: var(--appearance-text);
+}
+.markdown-table-scroll :is(th, td) {
+  padding: 7px 10px;
+  border: 1px solid var(--appearance-line);
+  vertical-align: top;
+}
+.markdown-table-scroll :is(th, td):not([align]) {
+  text-align: left;
+}
+.markdown-table-scroll th {
+  background: var(--appearance-raised);
+  font-weight: 700;
 }
 .detail-date {
   display: flex;
@@ -3909,4 +3958,110 @@ select,
     flex-basis: 100%;
     max-width: none;
   }
+}
+
+/* The desktop rail is a presentation preference; the mobile drawer stays full width. */
+@media (min-width: 761px) {
+  .navigation-compact .sidebar {
+    width: 72px;
+  }
+  .navigation-compact .app-main {
+    margin-left: 72px;
+  }
+  .navigation-compact .brand {
+    justify-content: center;
+    padding: 0;
+  }
+  .navigation-compact .sidebar-scroll {
+    padding: 18px 10px 8px;
+  }
+  .navigation-compact .sidebar-universe-label,
+  .navigation-compact .brand-text,
+  .navigation-compact .universe-switcher > svg,
+  .navigation-compact .nav-group > p,
+  .navigation-compact .sidebar-help > svg,
+  .navigation-compact .sidebar-profile > span:nth-child(2),
+  .navigation-compact .profile-status {
+    display: none;
+  }
+  /* Retain each button's visible-label text and counts for assistive technology. */
+  .navigation-compact .universe-switcher > span:nth-child(2),
+  .navigation-compact .nav-item > span,
+  .navigation-compact .nav-item > small,
+  .navigation-compact .sidebar-help > span:nth-child(2) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+  .navigation-compact .universe-switcher,
+  .navigation-compact .nav-item,
+  .navigation-compact .sidebar-help,
+  .navigation-compact .sidebar-profile {
+    justify-content: center;
+  }
+  .navigation-compact .sidebar-bottom {
+    padding: 0 10px 14px;
+  }
+  .navigation-compact .nav-group {
+    margin-top: 18px;
+  }
+  .navigation-compact .nav-item.active::before {
+    left: -10px;
+  }
+}
+@media (max-width: 760px) {
+  .icon-button.desktop-nav-toggle {
+    display: none;
+  }
+}
+
+.recent-searches {
+  margin-top: 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--appearance-line);
+}
+.recent-searches-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.recent-searches-heading h3 {
+  margin: 0;
+  color: var(--appearance-text);
+  font-size: 16px;
+}
+.recent-searches p {
+  margin: 5px 0 10px;
+  color: var(--appearance-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.recent-search-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.recent-search-list button {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 6px 10px;
+  border: 1px solid var(--appearance-line-strong);
+  border-radius: 999px;
+  color: var(--appearance-text);
+  background: var(--appearance-raised);
+  font-size: 12px;
+  text-align: left;
+}
+.recent-search-list button:hover {
+  background: var(--appearance-accent-wash);
 }

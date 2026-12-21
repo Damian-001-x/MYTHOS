@@ -1,7 +1,7 @@
 import { lazy, Suspense } from 'react';
 import type { Entry } from '../lib/archive';
 
-const ReactMarkdown = lazy(() => import('react-markdown'));
+const MarkdownEngine = lazy(() => import('./MarkdownEngine'));
 
 // Preview and saved-entry rendering share the same Markdown and mention rules.
 // Without onOpenEntry, every link is inert so previewing a draft cannot navigate
@@ -17,7 +17,8 @@ export function MarkdownNotes({
 }) {
   return (
     <Suspense fallback={<span>Loading notes…</span>}>
-      <ReactMarkdown
+      <MarkdownEngine
+        body={body}
         components={{
           a: ({ href, children }) => {
             if (href?.startsWith('#entry:')) {
@@ -44,9 +45,7 @@ export function MarkdownNotes({
             <span className="markdown-image-note">[Image omitted{alt ? `: ${alt}` : ''}]</span>
           ),
         }}
-      >
-        {body}
-      </ReactMarkdown>
+      />
     </Suspense>
   );
 }
