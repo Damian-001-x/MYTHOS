@@ -85,6 +85,18 @@ try {
   await expect(page.getByRole('button', { name: 'Ask the assistant' })).toBeDisabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
+  await page.evaluate(() => {
+    window.location.hash = 'all';
+  });
+  await expect(page.getByText('Advanced search tips')).toBeVisible();
+  await page.getByLabel('Search All entries').fill('? type:Character tag:Starbound -status:Draft');
+  await expect(page.locator('.entry-card-main')).toHaveCount(1);
+  await expect(page.getByRole('heading', { name: 'Elowen Veyr' })).toBeVisible();
+  await page.getByLabel('Search All entries').fill('? unknown:value');
+  await expect(page.getByRole('status').filter({ hasText: 'Unknown search field' })).toBeVisible();
+  await expect(page.locator('.entry-card-main')).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
   await page.waitForFunction(() => localStorage.getItem('mythos-codex.workspace.v1') !== null);
   const archiveBefore = await page.evaluate(() =>
     JSON.parse(localStorage.getItem('mythos-codex.workspace.v1') || 'null'),
