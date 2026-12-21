@@ -31,7 +31,12 @@ const context = await browser.newContext({
 });
 const page = await context.newPage();
 const pageErrors = [];
+let assistantPosts = 0;
 page.on('pageerror', (error) => pageErrors.push(error.message));
+page.on('request', (request) => {
+  if (new URL(request.url()).pathname === '/api/assistant' && request.method() === 'POST')
+    assistantPosts += 1;
+});
 
 try {
   const response = await page.goto(`${origin}/#assistant`, {
@@ -42,6 +47,25 @@ try {
   await expect(page.getByRole('heading', { name: 'Welcome, Archivist.' })).toBeVisible({ timeout: 15_000 });
   expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toContain('DM Sans');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.getByLabel('Email address').fill('private-preview@example.invalid');
+  await page.getByLabel('Password', { exact: true }).fill('private-preview-password');
+  const welcomeLauncher = page
+    .locator('.landing-nav')
+    .getByRole('button', { name: 'Ask AI — open assistant' });
+  await welcomeLauncher.click();
+  let contextualAssistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  await expect(contextualAssistant.getByLabel('Context text to be sent')).toHaveText(
+    'MYTHOS area: Welcome\nNo archive excerpt selected.',
+  );
+  await expect(contextualAssistant).not.toContainText('private-preview');
+  await expect(contextualAssistant.getByRole('checkbox', { name: /I agree to send/ })).toBeDisabled();
+  await contextualAssistant.getByRole('button', { name: 'Close dialog' }).click();
+  await expect(welcomeLauncher).toBeFocused();
+  await expect(page.getByLabel('Email address')).toHaveValue('private-preview@example.invalid');
+  await expect(page.getByLabel('Password', { exact: true })).toHaveValue('private-preview-password');
+  await page.getByLabel('Email address').clear();
+  await page.getByLabel('Password', { exact: true }).clear();
+  expect(assistantPosts).toBe(0);
 
   if (verifyEdgeGuard) {
     // Intercept a synthetic sign-in before it leaves the browser. This obtains
@@ -86,6 +110,16 @@ try {
   await expect(page.getByRole('radio', { name: /Claude Alternative/i })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Ask the assistant' })).toBeDisabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const launcher = page.locator('.topbar').getByRole('button', { name: 'Ask AI — open assistant' });
+  await launcher.click();
+  contextualAssistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  await expect(contextualAssistant.getByLabel('Context text to be sent')).toHaveText(
+    'MYTHOS area: Assistant\nNo archive excerpt selected.',
+  );
+  await expect(contextualAssistant.getByRole('checkbox', { name: /I agree to send/ })).toBeDisabled();
+  await contextualAssistant.getByRole('button', { name: 'Close dialog' }).click();
+  await expect(launcher).toBeFocused();
+  expect(assistantPosts).toBe(0);
 
   await page.evaluate(() => {
     window.location.hash = 'all';
@@ -116,6 +150,16 @@ try {
     .fill(
       'A **local preview**.\n\n| Role | Name |\n| --- | --- |\n| Keeper | Elowen |\n\n> [!NOTE]\n> A local callout.\n\n> [!SPOILER]\n> A local spoiler.',
     );
+  const draftLauncher = editor.getByRole('button', { name: 'Ask AI about draft — current editor' });
+  await draftLauncher.click();
+  contextualAssistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  await expect(contextualAssistant.getByLabel('Context text to be sent')).toContainText(
+    'A **local preview**.',
+  );
+  await contextualAssistant.getByRole('button', { name: 'Close dialog' }).click();
+  await expect(draftLauncher).toBeFocused();
+  await expect(editor.getByLabel(/Story & notes/)).toHaveValue(/A \*\*local preview\*\*/);
+  expect(assistantPosts).toBe(0);
   await editor.getByText('Preview notes', { exact: true }).click();
   await expect(editor.getByRole('region', { name: 'Notes preview' }).locator('strong')).toHaveText(
     'local preview',
@@ -257,6 +301,7 @@ try {
   await expect(page.getByText('A verified administrator account is required.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Admin console' })).toHaveCount(0);
   expect(pageErrors).toEqual([]);
+  expect(assistantPosts).toBe(0);
 
   const api = await request.newContext();
   try {
@@ -288,7 +333,7 @@ try {
     await api.dispose();
   }
   console.log(
-    'Anonymous deployment smoke passed: welcome, navigation, dashboard, search, Markdown blocks and import preview, detail prompts, connection editing, collection ordering, graph controls and SVG, appearance, models, admin denial, and API guards.',
+    'Anonymous deployment smoke passed: welcome, contextual assistant and draft preview, navigation, dashboard, search, Markdown blocks and import preview, detail prompts, connection editing, collection ordering, graph controls and SVG, appearance, models, admin denial, and API guards.',
   );
 } finally {
   await browser.close();

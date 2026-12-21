@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHandler } from '../../supabase/functions/mythos-ai/index.js';
+import { assistantInstruction } from '../../src/lib/assistant-instruction';
 
 const env = {
   url: 'https://example.supabase.co',
@@ -131,6 +132,8 @@ describe('Vault-backed AI worker', () => {
       'https://generativelanguage.googleapis.com/v1beta/models/gemini-example:generateContent',
     );
     expect((provider[1] as RequestInit).headers).toMatchObject({ 'x-goog-api-key': 'private-provider-key' });
+    const providerBody = JSON.parse((provider[1] as RequestInit).body as string);
+    expect(providerBody.systemInstruction.parts[0].text).toBe(assistantInstruction);
     expect(JSON.stringify((provider[1] as RequestInit).body)).not.toContain('sb_secret_example');
   });
 

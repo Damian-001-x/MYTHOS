@@ -48,7 +48,10 @@ import {
 import { MythosMark } from './components/Visuals';
 import { cloudStatus } from './components/CloudSettings';
 import { AssistantPage } from './components/Assistant';
+import { AssistantLauncherContext } from './components/AssistantLauncherContext';
+import { ContextualAssistant } from './components/ContextualAssistant';
 import { AdminPage } from './components/Admin';
+import type { AssistantSource } from './lib/assistant-context';
 import { useAdminAccess } from './hooks/useAdminAccess';
 import { useCloudArchive, type CloudArchive } from './hooks/useCloudArchive';
 import { removeDraft, type DraftCleanup, type RecoverableDraft } from './lib/drafts';
@@ -397,6 +400,11 @@ export default function App() {
   } | null>(null);
   const [universeEditor, setUniverseEditor] = useState(false);
   const [pendingImport, setPendingImport] = useState<Workspace | null>(null);
+  const [contextualAssistant, setContextualAssistant] = useState<{
+    scope: string;
+    area: Page;
+    source?: AssistantSource;
+  } | null>(null);
   const [toast, setToast] = useState('');
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const replaceFromCloud = useCallback((next: Workspace, expectedStored: string | null | undefined) => {
@@ -424,6 +432,8 @@ export default function App() {
   // account change, even if a search dialog happens to be open at the time.
   useEffect(() => {
     setRecentSearches({ scope: searchScope, terms: [] });
+    // Never retain an excerpt or answer across an account or universe change.
+    setContextualAssistant(null);
   }, [searchScope]);
 
   const notify = useCallback((message: string) => {
@@ -982,6 +992,11 @@ export default function App() {
     notify('Your new universe is ready.');
   }
 
+  function openAssistant(source?: AssistantSource) {
+    if (cloud.busy) return;
+    setContextualAssistant({ scope: searchScope, area: page, source });
+  }
+
   const shared = {
     workspace,
     onOpen: openEntry,
@@ -990,7 +1005,7 @@ export default function App() {
     onNavigate: navigate,
     onExportCsv: exportCsv,
   };
-  return (
+  const shell = (
     <div className={`app-shell ${compactNavigation ? 'navigation-compact' : ''}`}>
       <a
         className="skip-link"
@@ -1056,6 +1071,16 @@ export default function App() {
               aria-label="Search archive"
             >
               <Search size={19} />
+            </button>
+            <button
+              type="button"
+              className="button button-subtle top-assistant"
+              onClick={() => openAssistant()}
+              disabled={cloud.busy}
+              title={cloud.busy ? 'Wait for the current cloud operation to finish.' : 'Open AI assistant'}
+              aria-label="Ask AI — open assistant"
+            >
+              <Sparkles size={16} aria-hidden="true" /> <span>Ask AI</span>
             </button>
             <span className="topbar-divider" />
             <button
@@ -1295,11 +1320,26 @@ export default function App() {
           }}
         />
       )}
+      {contextualAssistant && contextualAssistant.scope === searchScope && (
+        <ContextualAssistant
+          key={contextualAssistant.scope}
+          area={contextualAssistant.area}
+          areaLabel={pageTitles[contextualAssistant.area]}
+          source={contextualAssistant.source}
+          cloud={cloud}
+          onClose={() => setContextualAssistant(null)}
+        />
+      )}
       {toast && (
         <div className="toast" role="status">
           <span>✦</span> {toast}
         </div>
       )}
     </div>
+  );
+  return (
+    <AssistantLauncherContext.Provider value={{ open: openAssistant, blocked: cloud.busy }}>
+      {shell}
+    </AssistantLauncherContext.Provider>
   );
 }

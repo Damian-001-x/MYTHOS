@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { createSampleWorkspace, snapshotEntry } from '../../src/lib/archive';
 import { APPEARANCE_PRESETS, APPEARANCE_STORAGE_KEY, DEFAULT_APPEARANCE } from '../../src/lib/appearance';
+import { assistantInstruction } from '../../src/lib/assistant-instruction';
 
 const endpoint = 'https://cloud-test.example.invalid';
 const account = {
@@ -18,9 +19,15 @@ const account = {
 async function mockService(
   page: Page,
   isAdmin = false,
-  options: { adminDelayMs?: number; assistantDelayMs?: number; geminiConfigured?: boolean } = {},
+  options: {
+    adminDelayMs?: number;
+    assistantDelayMs?: number;
+    assistantFailures?: number;
+    geminiConfigured?: boolean;
+  } = {},
 ) {
   const requests: Array<{ path: string; body: unknown }> = [];
+  let assistantFailures = options.assistantFailures ?? 0;
   let expired = 2;
   let aiEnabled = true;
   let accountLimit = 10;
@@ -208,6 +215,14 @@ async function mockService(
     requests.push({ path: '/api/assistant', body });
     if (options.assistantDelayMs)
       await new Promise((resolve) => setTimeout(resolve, options.assistantDelayMs));
+    if (assistantFailures > 0) {
+      assistantFailures -= 1;
+      return route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'The provider is temporarily unavailable.' }),
+      });
+    }
     return route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -707,4 +722,578 @@ test.describe('touch input', () => {
       requests.filter((request) => request.path.endsWith('mythos_admin_cleanup_expired_shares')),
     ).toHaveLength(0);
   });
+});
+
+test('offers a no-excerpt launcher on every archive page with locally chosen contextual starters', async ({
+  page,
+}) => {
+  const requests = await mockService(page, true);
+  await page.goto('/#overview');
+  await signInFromLanding(page);
+  const pages = [
+    ['overview', 'Overview'],
+    ['all', 'All Entries'],
+    ['characters', 'Characters'],
+    ['worlds', 'Worlds & Realms'],
+    ['factions', 'Factions & Kingdoms'],
+    ['abilities', 'Abilities & Powers'],
+    ['artifacts', 'Artifacts'],
+    ['lore', 'Lore & History'],
+    ['species', 'Species & Creatures'],
+    ['custom', 'Custom Entries'],
+    ['timeline', 'Timeline'],
+    ['relationships', 'Relationship Web'],
+    ['collections', 'Collections'],
+    ['assistant', 'Assistant'],
+    ['admin', 'Admin console'],
+    ['settings', 'Settings'],
+  ] as const;
+  for (const [hash, label] of pages) {
+    await page.evaluate((value) => {
+      window.location.hash = value;
+    }, hash);
+    await expect(page).toHaveTitle(`${label} · Mythos Codex`);
+    const launcher = page.locator('.topbar').getByRole('button', { name: 'Ask AI — open assistant' });
+    await expect(launcher).toBeVisible();
+    await launcher.click();
+    const dialog = page.getByRole('dialog', { name: 'Ask the assistant' });
+    await expect(dialog.getByLabel('Context text to be sent')).toHaveText(
+      `MYTHOS area: ${label}\nNo archive excerpt selected.`,
+    );
+    await expect(dialog.getByLabel('Your request')).toHaveValue('');
+    if (hash === 'characters')
+      await expect(dialog.getByRole('button', { name: 'Explore a character' })).toBeVisible();
+    if (hash === 'timeline')
+      await expect(dialog.getByRole('button', { name: 'Explore a timeline' })).toBeVisible();
+    if (hash === 'overview') {
+      await expect(dialog.getByRole('region', { name: 'Fixed instruction to be sent' })).toContainText(
+        assistantInstruction,
+      );
+      await wcag(page);
+    }
+    await dialog.getByRole('button', { name: 'Close dialog' }).click();
+    await expect(launcher).toBeFocused();
+  }
+  expect(requests.filter((item) => item.path === '/api/assistant')).toHaveLength(0);
+});
+
+test('reviews an explicitly requested unsaved draft without altering the editor or archive', async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  const requests = await mockService(page);
+  await page.goto('/#all');
+  await signInFromLanding(page);
+  await page.waitForFunction(() => localStorage.getItem('mythos-codex.workspace.v1') !== null);
+  const before = await page.evaluate(() => localStorage.getItem('mythos-codex.workspace.v1'));
+  await page.getByRole('button', { name: 'New entry', exact: true }).first().click();
+  const editor = page.getByRole('dialog', { name: 'Create an entry' });
+  const notes = `${'N'.repeat(5000)}PRIVATE_TAIL_NOT_SHARED`;
+  await editor.getByLabel(/Entry name/).fill('An unfinished private draft');
+  await editor.getByLabel('Short description').fill('A private summary to review.');
+  await editor.getByLabel(/Aliases/).fill('PRIVATE_ALIAS_NOT_SHARED');
+  await editor.getByLabel(/Story & notes/).fill(notes);
+  const launch = editor.getByRole('button', { name: 'Ask AI about draft — current editor' });
+  await launch.click();
+  const assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  await expect(page.locator('dialog[open]')).toHaveCount(2);
+  const labels = await page
+    .locator('dialog[open]')
+    .evaluateAll((dialogs) => dialogs.map((dialog) => dialog.getAttribute('aria-labelledby')));
+  expect(labels[0]).toBeTruthy();
+  expect(new Set(labels).size).toBe(2);
+  expect(await assistant.locator('form').evaluate((form) => form.parentElement?.closest('form'))).toBeNull();
+  const preview = assistant.getByLabel('Context text to be sent');
+  await expect(preview).toContainText('Title: An unfinished private draft');
+  await expect(preview).toContainText('Summary: A private summary to review.');
+  await expect(preview).toContainText('Notes (first 5,000 characters):');
+  await expect(preview).not.toContainText('PRIVATE_TAIL_NOT_SHARED');
+  await expect(preview).not.toContainText('PRIVATE_ALIAS_NOT_SHARED');
+  await expect(preview).not.toContainText('Elowen Veyr');
+  await wcag(page);
+  const include = assistant.getByRole('checkbox', { name: /Include the current editor excerpt/ });
+  const consent = assistant.getByRole('checkbox', { name: /I agree to send/ });
+  await assistant.getByRole('button', { name: 'Develop this draft' }).click();
+  await consent.check();
+  await include.uncheck();
+  await expect(consent).not.toBeChecked();
+  await expect(preview).toHaveText('MYTHOS area: All Entries\nNo archive excerpt selected.');
+  await include.check();
+  await consent.check();
+  await assistant.getByLabel('Your request').fill('What questions should I ask about this draft?');
+  await expect(consent).not.toBeChecked();
+  await consent.check();
+  await assistant.locator('label.model-choice').filter({ hasText: 'OpenAI' }).click();
+  await expect(consent).not.toBeChecked();
+  await consent.check();
+  const exactPreview = await preview.textContent();
+  await assistant.getByRole('button', { name: 'Ask the assistant' }).click();
+  await expect(assistant.getByLabel('Assistant suggestion')).toContainText('reviewable suggestion');
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          (window as Window & { copied?: string }).copied = text;
+        },
+      },
+    });
+  });
+  await assistant.getByRole('button', { name: 'Copy suggestion' }).click();
+  await expect(assistant.getByRole('status').filter({ hasText: 'Suggestion copied.' })).toBeVisible();
+  expect(await page.evaluate(() => (window as Window & { copied?: string }).copied)).toBe(
+    'A reviewable suggestion, not a canon edit.',
+  );
+  const sent = requests.find((item) => item.path === '/api/assistant')?.body as Record<string, unknown>;
+  expect(sent).toEqual({
+    question: 'What questions should I ask about this draft?',
+    context: exactPreview,
+    consent: true,
+    profile: 'openai',
+  });
+  expect(String(sent.context).length).toBeLessThanOrEqual(6500);
+  expect(await page.evaluate(() => localStorage.getItem('mythos-codex.workspace.v1'))).toBe(before);
+  await expect(consent).not.toBeChecked();
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await page.keyboard.press('Escape');
+  await expect(assistant).toBeVisible();
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.keyboard.press('Escape');
+  await expect(assistant).toHaveCount(0);
+  await expect(launch).toBeFocused();
+  await expect(editor.getByLabel(/Entry name/)).toHaveValue('An unfinished private draft');
+  await expect(editor.getByLabel(/Story & notes/)).toHaveValue(notes);
+  await expect(editor.getByLabel(/Aliases/)).toHaveValue('PRIVATE_ALIAS_NOT_SHARED');
+  await editor.getByRole('button', { name: 'Create entry' }).click();
+  await expect
+    .poll(async () =>
+      page.evaluate(() => {
+        const saved = JSON.parse(localStorage.getItem('mythos-codex.workspace.v1')!);
+        return saved.entries.some(
+          (entry: { title: string; body: string }) =>
+            entry.title === 'An unfinished private draft' && entry.body.endsWith('PRIVATE_TAIL_NOT_SHARED'),
+        );
+      }),
+    )
+    .toBe(true);
+});
+
+test('keeps sensitive admin and search form values out of generic launchers', async ({ page }) => {
+  const requests = await mockService(page, true);
+  await page.goto('/#admin');
+  await signInFromLanding(page);
+  const slot = page
+    .getByRole('region', { name: 'AI provider keys' })
+    .locator('details')
+    .filter({ hasText: 'Google · primary' });
+  await slot.locator('summary').click();
+  await slot.getByLabel('Gemini API key').fill('PRIVATE_UNSAVED_PROVIDER_KEY');
+  await page.locator('.topbar').getByRole('button', { name: 'Ask AI — open assistant' }).click();
+  let assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  const preview = assistant.getByLabel('Context text to be sent');
+  await expect(preview).toHaveText('MYTHOS area: Admin console\nNo archive excerpt selected.');
+  await expect(preview).not.toContainText('PRIVATE_UNSAVED_PROVIDER_KEY');
+  await expect(preview).not.toContainText('private-account@example.invalid');
+  await assistant.getByLabel('Your request').fill('What general checks should an administrator consider?');
+  await assistant.getByRole('checkbox', { name: /I agree to send/ }).check();
+  await assistant.getByRole('button', { name: 'Ask the assistant' }).click();
+  await expect(assistant.getByLabel('Assistant suggestion')).toBeVisible();
+  const sent = JSON.stringify(requests.find((item) => item.path === '/api/assistant')?.body);
+  expect(sent).not.toContain('PRIVATE_UNSAVED_PROVIDER_KEY');
+  expect(sent).not.toContain('private-account@example.invalid');
+  page.once('dialog', (dialog) => dialog.accept());
+  await assistant.getByRole('button', { name: 'Close dialog' }).click();
+  await expect(slot.getByLabel('Gemini API key')).toHaveValue('PRIVATE_UNSAVED_PROVIDER_KEY');
+  await page
+    .locator('.topbar')
+    .getByRole('button', { name: /Search your archive/ })
+    .click();
+  const search = page.getByRole('dialog', { name: 'Search your archive' });
+  await search.getByRole('textbox', { name: 'Search archive' }).fill('PRIVATE_SEARCH_TERM');
+  const searchLaunch = search.getByRole('button', { name: 'Ask AI — open assistant' });
+  await searchLaunch.click();
+  assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  await expect(assistant.getByLabel('Context text to be sent')).not.toContainText('PRIVATE_SEARCH_TERM');
+  await assistant.getByRole('button', { name: 'Close dialog' }).click();
+  await expect(searchLaunch).toBeFocused();
+  await expect(search.getByRole('textbox', { name: 'Search archive' })).toHaveValue('PRIVATE_SEARCH_TERM');
+});
+
+test('includes only the focused graph entry and filtered direct links, or a selected collection preview', async ({
+  page,
+}) => {
+  const requests = await mockService(page);
+  await page.goto('/#relationships');
+  await signInFromLanding(page);
+  await page.getByLabel('Focus entry').selectOption('el-01');
+  await page.getByLabel('Relationship type').selectOption('guardian of');
+  await page.getByRole('button', { name: 'Ask AI about these connections' }).click();
+  let assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  let preview = assistant.getByLabel('Context text to be sent');
+  await expect(preview).toContainText('Title: Elowen Veyr');
+  await expect(preview).toContainText('guardian of (outgoing to The Astral Compass)');
+  await expect(preview).not.toContainText('member of');
+  await expect(preview).not.toContainText('The Gilded Order');
+  await assistant.getByRole('button', { name: 'Explore these connections' }).click();
+  await assistant.getByRole('checkbox', { name: /I agree to send/ }).check();
+  const graphContext = await preview.textContent();
+  await assistant.getByRole('button', { name: 'Ask the assistant' }).click();
+  await expect(assistant.getByLabel('Assistant suggestion')).toBeVisible();
+  expect(requests.find((item) => item.path === '/api/assistant')?.body).toMatchObject({
+    context: graphContext,
+  });
+  page.once('dialog', (dialog) => dialog.accept());
+  await assistant.getByRole('button', { name: 'Close dialog' }).click();
+  await page.getByRole('button', { name: 'Collections', exact: true }).click();
+  await page
+    .getByRole('button', { name: /The Founding Legends/ })
+    .first()
+    .click();
+  await page.getByRole('button', { name: 'Ask AI about this collection' }).click();
+  assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  preview = assistant.getByLabel('Context text to be sent');
+  await expect(preview).toContainText('Collection: The Founding Legends');
+  await expect(preview).toContainText('Elowen Veyr · Character');
+  await expect(preview).toContainText('The Astral Compass · Artifact');
+  await expect(preview).not.toContainText(createSampleWorkspace().entries[0].body);
+  await assistant.getByRole('checkbox', { name: /Include this collection/ }).uncheck();
+  await expect(preview).toHaveText('MYTHOS area: Collections\nNo archive excerpt selected.');
+  await assistant.getByRole('button', { name: 'Close dialog' }).click();
+  await page.getByTitle('Timeline', { exact: true }).click();
+  await page.getByRole('button', { name: 'Ask AI about timelines' }).click();
+  assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  await expect(assistant.getByRole('button', { name: 'Explore a timeline' })).toBeVisible();
+  await expect(assistant.getByLabel('Context text to be sent')).toHaveText(
+    'MYTHOS area: Timeline\nNo archive excerpt selected.',
+  );
+});
+
+test('requires fresh consent after a failed attempt as well as after success', async ({ page }) => {
+  const requests = await mockService(page, false, { assistantFailures: 1 });
+  await page.goto('/#overview');
+  await signInFromLanding(page);
+  await page.locator('.topbar').getByRole('button', { name: 'Ask AI — open assistant' }).click();
+  const assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  await assistant.getByLabel('Your request').fill('Suggest a worldbuilding question.');
+  const consent = assistant.getByRole('checkbox', { name: /I agree to send/ });
+  const send = assistant.getByRole('button', { name: 'Ask the assistant' });
+  await consent.check();
+  await send.click();
+  await expect(assistant.getByRole('alert')).toContainText('temporarily unavailable');
+  await expect(consent).not.toBeChecked();
+  await expect(send).toBeDisabled();
+  await consent.check();
+  await send.click();
+  await expect(assistant.getByLabel('Assistant suggestion')).toBeVisible();
+  await expect(consent).not.toBeChecked();
+  expect(requests.filter((item) => item.path === '/api/assistant')).toHaveLength(2);
+});
+
+test('does not show an in-flight reply in a newly opened assistant after closing it', async ({ page }) => {
+  const requests = await mockService(page, false, { assistantDelayMs: 1200 });
+  await page.goto('/#overview');
+  await signInFromLanding(page);
+  const launch = page.locator('.topbar').getByRole('button', { name: 'Ask AI — open assistant' });
+  await launch.click();
+  let assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  await assistant.getByLabel('Your request').fill('An in-flight question.');
+  await assistant.getByRole('checkbox', { name: /I agree to send/ }).check();
+  const response = page.waitForResponse(
+    (item) => item.url().endsWith('/api/assistant') && item.request().method() === 'POST',
+  );
+  await assistant.getByRole('button', { name: 'Ask the assistant' }).click();
+  await expect.poll(() => requests.filter((item) => item.path === '/api/assistant').length).toBe(1);
+  let confirmation = '';
+  page.once('dialog', (dialog) => {
+    confirmation = dialog.message();
+    void dialog.accept();
+  });
+  await assistant.getByRole('button', { name: 'Close dialog' }).click();
+  expect(confirmation).toContain('cannot stop content already sent');
+  await launch.click();
+  assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  await response;
+  await expect(assistant.getByLabel('Assistant suggestion')).toHaveCount(0);
+  await expect(assistant.getByLabel('Your request')).toHaveValue('');
+  await expect(assistant.getByRole('checkbox', { name: /I agree to send/ })).not.toBeChecked();
+});
+
+test('clears an assistant excerpt on account change without discarding an unsaved editor', async ({
+  page,
+}) => {
+  await mockService(page);
+  await page.goto('/#all');
+  await signInFromLanding(page);
+  await page.getByRole('button', { name: 'New entry', exact: true }).first().click();
+  const editor = page.getByRole('dialog', { name: 'Create an entry' });
+  await editor.getByLabel(/Entry name/).fill('Private draft across sign-out');
+  await editor.getByRole('button', { name: 'Ask AI about draft — current editor' }).click();
+  let assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  await expect(assistant.getByLabel('Context text to be sent')).toContainText(
+    'Private draft across sign-out',
+  );
+  await page.evaluate(() => {
+    const channel = new BroadcastChannel('sb-cloud-test-auth-token');
+    channel.postMessage({ event: 'SIGNED_OUT', session: null });
+    setTimeout(() => channel.close(), 100);
+  });
+  await expect(assistant).toHaveCount(0);
+  await expect(editor.getByLabel(/Entry name/)).toHaveValue('Private draft across sign-out');
+  await editor.getByRole('button', { name: 'Ask AI about draft — current editor' }).click();
+  assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  await expect(assistant.getByText('Sign in under Settings to use AI assistance.')).toBeVisible();
+  await expect(assistant.getByRole('checkbox', { name: /I agree to send/ })).not.toBeChecked();
+  await expect(assistant.getByLabel('Assistant suggestion')).toHaveCount(0);
+});
+
+test('keeps launcher, nested dialogs and contextual previews accessible at narrow widths', async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await mockService(page);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.goto('/#relationships');
+  await signInFromLanding(page);
+  await expect(
+    page.locator('.topbar').getByRole('button', { name: 'Ask AI — open assistant' }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Ask AI about these connections' }).click();
+  let assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  await expect(assistant.getByLabel('Context text to be sent')).toBeVisible();
+  await assistant.getByRole('button', { name: 'Close dialog' }).focus();
+  await page.keyboard.press('Shift+Tab');
+  expect(await assistant.evaluate((dialog) => dialog.contains(document.activeElement))).toBe(true);
+  await wcag(page);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  expect(await assistant.evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth)).toBe(true);
+  await assistant.getByRole('button', { name: 'Close dialog' }).click();
+  await page.getByRole('button', { name: 'New entry', exact: true }).first().click();
+  const editor = page.getByRole('dialog', { name: 'Create an entry' });
+  await editor.getByRole('button', { name: 'Ask AI about draft — current editor' }).click();
+  assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  await wcag(page);
+  expect(await assistant.evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth)).toBe(true);
+  await assistant.getByRole('button', { name: 'Close dialog' }).click();
+  await expect(editor.getByRole('button', { name: 'Ask AI about draft — current editor' })).toBeFocused();
+  await editor.getByRole('button', { name: 'Close dialog' }).click();
+  await page.setViewportSize({ width: 800, height: 800 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await expect(
+    page.locator('.topbar').getByRole('button', { name: 'Ask AI — open assistant' }),
+  ).toBeVisible();
+});
+
+test('ignores a late response after the selected assistant-page excerpt changes', async ({ page }) => {
+  const requests = await mockService(page, false, { assistantDelayMs: 1200 });
+  await page.goto('/#assistant');
+  await signInFromLanding(page);
+  const selection = page.getByLabel('Optional entry excerpt');
+  await selection.selectOption({ label: 'Elowen Veyr · Character' });
+  await page.getByLabel('Your request').fill('Summarize this entry.');
+  const consent = page.getByRole('checkbox', { name: /I agree to send/ });
+  await consent.check();
+  const firstResponse = page.waitForResponse(
+    (item) => item.url().endsWith('/api/assistant') && item.request().method() === 'POST',
+  );
+  await page.getByRole('button', { name: 'Ask the assistant' }).click();
+  await expect.poll(() => requests.filter((item) => item.path === '/api/assistant').length).toBe(1);
+  await selection.selectOption({ label: 'The Astral Compass · Artifact' });
+  await expect(page.getByLabel('Context text to be sent')).toContainText('Title: The Astral Compass');
+  await firstResponse;
+  await expect(page.getByLabel('Assistant suggestion')).toHaveCount(0);
+  await expect(consent).not.toBeChecked();
+  await consent.check();
+  await page.getByRole('button', { name: 'Ask the assistant' }).click();
+  await expect(page.getByLabel('Assistant suggestion')).toBeVisible();
+  const bodies = requests
+    .filter((item) => item.path === '/api/assistant')
+    .map((item) => item.body as { context: string });
+  expect(bodies[0].context).toContain('Title: Elowen Veyr');
+  expect(bodies[1].context).toContain('Title: The Astral Compass');
+});
+
+test('offers an explicit entry-detail excerpt and restores focus to its launcher', async ({ page }) => {
+  const requests = await mockService(page);
+  await page.goto('/#all');
+  await signInFromLanding(page);
+  await page.locator('.entry-card-main').filter({ hasText: 'Elowen Veyr' }).click();
+  const detail = page.getByRole('dialog', { name: 'Elowen Veyr' });
+  const launch = detail.getByRole('button', { name: 'Ask AI about entry — selected entry' });
+  await launch.click();
+  const assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  await expect(assistant.getByLabel('Context text to be sent')).toContainText('Title: Elowen Veyr');
+  await expect(assistant.getByLabel('Context text to be sent')).not.toContainText(
+    'Title: The Astral Compass',
+  );
+  await assistant.getByRole('button', { name: 'Close dialog' }).click();
+  await expect(launch).toBeFocused();
+  expect(requests.filter((item) => item.path === '/api/assistant')).toHaveLength(0);
+});
+
+test('keeps the contextual assistant readable in the light palette at 320 pixels', async ({ page }) => {
+  await mockService(page);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.addInitScript(({ key, appearance }) => localStorage.setItem(key, JSON.stringify(appearance)), {
+    key: APPEARANCE_STORAGE_KEY,
+    appearance: { ...DEFAULT_APPEARANCE, colors: APPEARANCE_PRESETS[4].colors },
+  });
+  await page.goto('/#collections');
+  await signInFromLanding(page);
+  await page
+    .getByRole('button', { name: /The Founding Legends/ })
+    .first()
+    .click();
+  await page.getByRole('button', { name: 'Ask AI about this collection' }).click();
+  const assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  await expect(assistant.getByRole('radio', { name: /Gemini Primary/ })).toBeEnabled();
+  await wcag(page);
+  expect(await assistant.evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth)).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('offers a private, keyboard-accessible welcome launcher without reading account fields', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const requests = await mockService(page);
+  await page.goto('/');
+  const email = page.getByLabel('Email address');
+  const password = page.getByLabel('Password', { exact: true });
+  await email.fill('private-welcome@example.invalid');
+  await password.fill('private-welcome-password');
+  const launcher = page.locator('.landing-nav').getByRole('button', { name: 'Ask AI — open assistant' });
+  await expect(launcher).toBeVisible();
+  const rect = await launcher.boundingBox();
+  expect(rect && rect.x >= 0 && rect.x + rect.width <= 320).toBe(true);
+  await launcher.focus();
+  await page.keyboard.press('Enter');
+  const assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  await expect(assistant.getByLabel('Context text to be sent')).toHaveText(
+    'MYTHOS area: Welcome\nNo archive excerpt selected.',
+  );
+  await expect(assistant.getByRole('button', { name: 'Start a world' })).toBeVisible();
+  await expect(assistant.getByLabel('Your request')).toHaveValue('');
+  await expect(
+    assistant.getByText('Sign in to a confirmed MYTHOS account to use AI assistance.'),
+  ).toBeVisible();
+  await expect(assistant.getByRole('checkbox', { name: /I agree to send/ })).toBeDisabled();
+  await expect(assistant).not.toContainText('private-welcome');
+  await wcag(page);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(assistant).toHaveCount(0);
+  await expect(launcher).toBeFocused();
+  await expect(email).toHaveValue('private-welcome@example.invalid');
+  await expect(password).toHaveValue('private-welcome-password');
+  expect(requests.filter((item) => item.path.startsWith('/api/assistant'))).toHaveLength(0);
+});
+
+test('keeps recovery secrets out of an explicitly consented assistant request', async ({ page }) => {
+  const requests = await mockService(page);
+  await page.goto(
+    '/#access_token=mock.header.signature&refresh_token=mock-refresh&expires_in=3600&token_type=bearer&type=recovery',
+  );
+  await expect(page.getByRole('heading', { name: 'Choose a new password.' })).toBeVisible();
+  const password = page.getByLabel('New password');
+  await password.fill('recovery-password-never-for-ai');
+  const launcher = page.locator('.recovery-screen').getByRole('button', { name: 'Ask AI — open assistant' });
+  await launcher.click();
+  const assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  const context = 'MYTHOS area: Account recovery\nNo archive excerpt selected.';
+  await expect(assistant.getByLabel('Context text to be sent')).toHaveText(context);
+  await expect(assistant).not.toContainText('recovery-password-never-for-ai');
+  await assistant.getByRole('button', { name: 'Recovery safety' }).click();
+  const question = 'What are general account recovery safety practices? Do not ask for credentials.';
+  await expect(assistant.getByLabel('Your request')).toHaveValue(question);
+  const consent = assistant.getByRole('checkbox', { name: /I agree to send/ });
+  await expect(consent).toBeEnabled();
+  expect(requests.filter((item) => item.path === '/api/assistant')).toHaveLength(0);
+  await consent.check();
+  await assistant.getByRole('button', { name: 'Ask the assistant' }).click();
+  await expect(assistant.getByLabel('Assistant suggestion')).toBeVisible();
+  const body = requests.find((item) => item.path === '/api/assistant')?.body;
+  expect(body).toEqual({ question, context, consent: true, profile: 'gemini-primary' });
+  expect(JSON.stringify(body)).not.toMatch(/recovery-password-never-for-ai|mock-refresh|mock\.header/);
+  page.once('dialog', (dialog) => void dialog.accept());
+  await assistant.getByRole('button', { name: 'Close dialog' }).click();
+  await expect(launcher).toBeFocused();
+  await expect(password).toHaveValue('recovery-password-never-for-ai');
+});
+
+test('keeps a shared reader and its link private while offering an authenticated general assistant', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const requests = await mockService(page);
+  await page.goto('/');
+  await signInFromLanding(page);
+  await expect(page.locator('.topbar')).toBeVisible();
+  const firstShare = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const secondShare = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  await page.goto(`/#share/${firstShare}`);
+  await expect(page.getByRole('heading', { name: 'A shared world' })).toBeVisible();
+  const search = page.getByLabel('Search shared entries');
+  await search.fill('Elowen');
+  const launcher = page.locator('.shared-header').getByRole('button', { name: 'Ask AI — open assistant' });
+  await expect(launcher).toBeVisible();
+  const rect = await launcher.boundingBox();
+  expect(rect && rect.x >= 0 && rect.x + rect.width <= 320).toBe(true);
+  await launcher.click();
+  let assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  const context = 'MYTHOS area: Shared archive\nNo archive excerpt selected.';
+  await expect(assistant.getByLabel('Context text to be sent')).toHaveText(context);
+  await expect(assistant).not.toContainText('Elowen');
+  await expect(assistant.getByRole('button', { name: 'Reading questions' })).toBeVisible();
+  await wcag(page);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  const question = 'How can I explore a fictional world as a reader?';
+  await assistant.getByLabel('Your request').fill(question);
+  const consent = assistant.getByRole('checkbox', { name: /I agree to send/ });
+  await expect(consent).toBeEnabled();
+  expect(requests.filter((item) => item.path === '/api/assistant')).toHaveLength(0);
+  await consent.check();
+  await assistant.getByRole('button', { name: 'Ask the assistant' }).click();
+  await expect(assistant.getByLabel('Assistant suggestion')).toBeVisible();
+  const body = requests.find((item) => item.path === '/api/assistant')?.body;
+  expect(body).toEqual({ question, context, consent: true, profile: 'gemini-primary' });
+  expect(JSON.stringify(body)).not.toMatch(/Elowen|bbbbbbbb|mock\.header/);
+  page.once('dialog', (dialog) => void dialog.accept());
+  await assistant.getByRole('button', { name: 'Close dialog' }).click();
+  await expect(launcher).toBeFocused();
+  await expect(search).toHaveValue('Elowen');
+
+  await launcher.click();
+  assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  await assistant.getByLabel('Your request').fill('Temporary question for the first share');
+  await page.evaluate((token) => {
+    window.location.hash = `share/${token}`;
+  }, secondShare);
+  await expect(assistant).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'A shared world' })).toBeVisible();
+  await page.evaluate((token) => {
+    window.location.hash = `share/${token}`;
+  }, firstShare);
+  await expect(page.getByRole('heading', { name: 'A shared world' })).toBeVisible();
+  await launcher.click();
+  assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  await expect(assistant.getByLabel('Your request')).toHaveValue('');
+  await assistant.getByLabel('Your request').fill('Temporary question for the signed-in account');
+  await page.evaluate(() => {
+    const channel = new BroadcastChannel('sb-cloud-test-auth-token');
+    channel.postMessage({ event: 'SIGNED_OUT', session: null });
+    setTimeout(() => channel.close(), 100);
+  });
+  await expect(assistant).toHaveCount(0);
+  await expect(search).toHaveValue('Elowen');
+  await launcher.click();
+  assistant = page.getByRole('dialog', { name: 'Ask the assistant' });
+  await expect(assistant.getByLabel('Your request')).toHaveValue('');
+  await expect(
+    assistant.getByText('Sign in to a confirmed MYTHOS account in another tab to use AI here.'),
+  ).toBeVisible();
+  await expect(assistant.getByRole('checkbox', { name: /I agree to send/ })).toBeDisabled();
 });

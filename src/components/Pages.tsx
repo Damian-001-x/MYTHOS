@@ -34,6 +34,8 @@ import { AppearanceStudio } from './AppearanceStudio';
 import { LocationHierarchy } from './LocationHierarchy';
 import { SavedViews, type ViewSettings } from './SavedViews';
 import { MarkdownBatchImport } from './MarkdownBatchImport';
+import { AssistantPageAction } from './AssistantPageAction';
+import { assistantCollectionExcerpt, assistantGraphExcerpt } from '../lib/assistant-context';
 import { searchArchiveQuery } from '../lib/advanced-search';
 import type {
   MarkdownDuplicatePolicy,
@@ -737,9 +739,19 @@ export function CollectionsPage({
               {collection.description || 'A collection of stories from your world.'}
             </p>
           </div>
-          <button className="button button-subtle" onClick={() => onEditCollection(collection)}>
-            <Settings2 size={16} /> Edit collection
-          </button>
+          <div className="page-heading-actions">
+            <AssistantPageAction
+              label="Ask AI about this collection"
+              source={() => ({
+                kind: 'collection',
+                label: 'Selected collection and visible member names',
+                excerpt: assistantCollectionExcerpt(collection, members),
+              })}
+            />
+            <button className="button button-subtle" onClick={() => onEditCollection(collection)}>
+              <Settings2 size={16} /> Edit collection
+            </button>
+          </div>
         </div>
         {members.length ? (
           <div className="entry-grid archive-grid">
@@ -774,9 +786,12 @@ export function CollectionsPage({
           </h1>
           <p className="page-subtitle">A place for the stories that belong together.</p>
         </div>
-        <button className="button button-gold" onClick={onCreateCollection}>
-          <Plus size={17} /> New collection
-        </button>
+        <div className="page-heading-actions">
+          <AssistantPageAction label="Ask AI about collections" />
+          <button className="button button-gold" onClick={onCreateCollection}>
+            <Plus size={17} /> New collection
+          </button>
+        </div>
       </div>
       {workspace.collections.length ? (
         <div className="collections-grid">
@@ -876,9 +891,12 @@ export function TimelinePage({ workspace, onOpen, onCreate }: SharedProps) {
           </h1>
           <p className="page-subtitle">The moments that shaped your world, in their own time.</p>
         </div>
-        <button className="button button-gold" onClick={() => onCreate('Event')}>
-          <Plus size={17} /> New event
-        </button>
+        <div className="page-heading-actions">
+          <AssistantPageAction label="Ask AI about timelines" />
+          <button className="button button-gold" onClick={() => onCreate('Event')}>
+            <Plus size={17} /> New event
+          </button>
+        </div>
       </div>
       {allEvents.length ? (
         <div className="timeline-wrap">
@@ -1529,6 +1547,14 @@ export function RelationshipsPage({
               <button className="text-link" onClick={() => onOpen(selected.id)}>
                 View entry <ArrowRight size={15} />
               </button>
+              <AssistantPageAction
+                label="Ask AI about these connections"
+                source={() => ({
+                  kind: 'graph',
+                  label: 'Focused entry and filtered direct connections',
+                  excerpt: assistantGraphExcerpt(selected, links, workspace.entries),
+                })}
+              />
               <div className="inspector-divider" />
               <h3>
                 DIRECT CONNECTIONS <span>{links.length}</span>

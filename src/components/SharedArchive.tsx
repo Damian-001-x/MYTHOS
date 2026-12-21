@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { BookOpen } from 'lucide-react';
 import { displayType } from '../lib/archive';
 import { readShare, type SharedArchive as SharedArchiveData } from '../lib/sharing';
@@ -6,7 +6,13 @@ import { MythosMark, Status, TypeIcon } from './Visuals';
 
 const MarkdownEngine = lazy(() => import('./MarkdownEngine'));
 
-export default function SharedArchive({ token }: { token: string }) {
+export default function SharedArchive({
+  token,
+  assistantAction,
+}: {
+  token: string;
+  assistantAction?: ReactNode;
+}) {
   const [archive, setArchive] = useState<SharedArchiveData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -47,6 +53,7 @@ export default function SharedArchive({ token }: { token: string }) {
           <strong>MYTHOS CODEX</strong>
           <span>THE GRAND ARCHIVE OF WORLDS</span>
         </div>
+        {assistantAction}
       </header>
       <main className="shared-main">
         {loading ? (

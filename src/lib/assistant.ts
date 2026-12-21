@@ -10,6 +10,13 @@ export const aiProfiles = [
 export type AiProfileId = (typeof aiProfiles)[number]['id'];
 export type AiProvider = (typeof aiProfiles)[number]['provider'];
 
+// Match both API implementations, including JSON escaping and the UTF-8 body cap.
+export function assistantRequestFits(question: string, context: string, profile: AiProfileId): boolean {
+  if (question.length > 2000 || context.length > 6500) return false;
+  const body = JSON.stringify({ question, context, consent: true, profile });
+  return new TextEncoder().encode(body).byteLength <= 40_000;
+}
+
 const profileSchema = z.object({
   id: z.enum(['gemini-primary', 'gemini-alternate', 'openai', 'anthropic']),
   provider: z.enum(['gemini', 'openai', 'anthropic']),
@@ -83,6 +90,9 @@ export async function requestAssistant(
   expectedUserId: string,
   profile: AiProfileId,
 ): Promise<{ answer: string; remaining: number | null; model: string }> {
+  if (!assistantRequestFits(question, context, profile)) {
+    throw new Error('This request is too large. Shorten your question or remove the selected context.');
+  }
   const token = await accessToken(expectedUserId);
   let response: Response;
   try {

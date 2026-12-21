@@ -595,7 +595,7 @@
     gap: 15px;
   }
   .landing-nav-links a,
-  .landing-nav-links > button:not(.landing-nav-cta) {
+  .landing-nav-links > button:not(.landing-nav-cta):not(.public-assistant-launcher) {
     display: none;
   }
   .landing-hero-inner {

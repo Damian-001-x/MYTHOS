@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ getUser: vi.fn(), rpc: vi.fn(), createClient: vi.fn() }));
 vi.mock('@supabase/supabase-js', () => ({ createClient: mocks.createClient }));
 import handler from '../../api/assistant.js';
+import { assistantInstruction } from '../../src/lib/assistant-instruction';
 
 function response() {
   const result = {
@@ -245,6 +246,13 @@ describe('multi-model AI server endpoint', () => {
       expect(url).toBe(expectedUrl);
       expect((options as RequestInit).redirect).toBe('error');
       const payload = JSON.parse((options as RequestInit).body as string);
+      const fixedInstruction =
+        provider === 'gemini'
+          ? payload.systemInstruction.parts[0].text
+          : provider === 'openai'
+            ? payload.messages[0].content
+            : payload.system;
+      expect(fixedInstruction).toBe(assistantInstruction);
       const sent =
         provider === 'gemini'
           ? payload.contents[0].parts[0].text

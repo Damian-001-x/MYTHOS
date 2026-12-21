@@ -1,5 +1,6 @@
-import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import type { Session } from '@supabase/supabase-js';
 import '@fontsource/dm-sans/400.css';
 import '@fontsource/dm-sans/500.css';
 import '@fontsource/dm-sans/600.css';
@@ -11,6 +12,7 @@ import '@fontsource/cormorant-garamond/400-italic.css';
 import '@fontsource/cinzel/500.css';
 import '@fontsource/cinzel/600.css';
 import { Landing, OpeningScreen, RecoveryScreen } from './components/Landing';
+import { PublicAssistantSurface } from './components/PublicAssistantSurface';
 import { AppearanceProvider, applyAppearance, readInitialAppearance } from './components/AppearanceProvider';
 import { allowsSmoothMotion } from './lib/appearance';
 import { cloudClient } from './lib/cloud';
@@ -37,6 +39,10 @@ function MountedArchive({ mounted }: { mounted: { current: boolean } }) {
 
 function Root() {
   const [hash, setHash] = useState(window.location.hash);
+  // Opaque identity tracks route changes without passing a share or recovery
+  // token into the general assistant launcher.
+  const publicRouteScope = useMemo(() => ({}), [hash]);
+  const [session, setSession] = useState<Session | null>(null);
   const [entered, setEntered] = useState(() => {
     try {
       return sessionStorage.getItem(LOCAL_ENTRY_KEY) === 'yes';
@@ -65,6 +71,7 @@ function Root() {
       // If an archive is already open (including in another tab), its own
       // recovery UI handles the event without discarding in-memory work.
       if (event === 'PASSWORD_RECOVERY' && !archiveMounted.current) setRecovery(true);
+      setSession(session);
       if (session) setEntered(true);
       setReady(true);
     });
@@ -77,19 +84,30 @@ function Root() {
   }, []);
   if (hash.startsWith('#share/')) {
     return (
-      <Suspense
-        fallback={
-          <main className="shared-main" role="status">
-            Opening the shared archive…
-          </main>
-        }
-      >
-        <SharedArchive token={hash.slice(7)} />
-      </Suspense>
+      <PublicAssistantSurface area="shared" routeScope={publicRouteScope} session={session}>
+        {(assistantAction) => (
+          <Suspense
+            fallback={
+              <main className="shared-main" role="status">
+                Opening the shared archive…
+              </main>
+            }
+          >
+            <SharedArchive token={hash.slice(7)} assistantAction={assistantAction} />
+          </Suspense>
+        )}
+      </PublicAssistantSurface>
     );
   }
   if (opening || !ready) return <OpeningScreen />;
-  if (recovery) return <RecoveryScreen onDone={() => setRecovery(false)} />;
+  if (recovery)
+    return (
+      <PublicAssistantSurface area="recovery" routeScope={publicRouteScope} session={session}>
+        {(assistantAction) => (
+          <RecoveryScreen onDone={() => setRecovery(false)} assistantAction={assistantAction} />
+        )}
+      </PublicAssistantSurface>
+    );
   // Once an archive is open, session expiry or sign-out must not unmount it:
   // unsaved in-memory work can still be exported. A fresh visit is gated again.
   if (entered)
@@ -99,16 +117,21 @@ function Root() {
       </Suspense>
     );
   return (
-    <Landing
-      onGuest={() => {
-        try {
-          sessionStorage.setItem(LOCAL_ENTRY_KEY, 'yes');
-        } catch {
-          // The archive is still available for this page even without storage.
-        }
-        setEntered(true);
-      }}
-    />
+    <PublicAssistantSurface area="welcome" routeScope={publicRouteScope} session={session}>
+      {(assistantAction) => (
+        <Landing
+          assistantAction={assistantAction}
+          onGuest={() => {
+            try {
+              sessionStorage.setItem(LOCAL_ENTRY_KEY, 'yes');
+            } catch {
+              // The archive is still available for this page even without storage.
+            }
+            setEntered(true);
+          }}
+        />
+      )}
+    </PublicAssistantSurface>
   );
 }
 

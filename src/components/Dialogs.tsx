@@ -30,6 +30,7 @@ import { CompareWithCurrent, RevisionWorkbench } from './RevisionComparison';
 import { EntryActionMenu } from './EntryActionMenu';
 import { MarkdownNotes } from './MarkdownNotes';
 import { imageMimeFromHeader } from '../lib/images';
+import { assistantEntryExcerpt } from '../lib/assistant-context';
 import { moveCollectionEntry } from '../lib/collection-order';
 import { detailTemplateGroups, suggestDetails } from '../lib/detail-templates';
 import {
@@ -430,7 +431,19 @@ export function EntryEditor({
     }
   }
   return (
-    <Modal title={entry ? 'Edit entry' : 'Create an entry'} eyebrow="THE CODEX" onClose={guardedClose} wide>
+    <Modal
+      title={entry ? 'Edit entry' : 'Create an entry'}
+      eyebrow="THE CODEX"
+      onClose={guardedClose}
+      assistantText="Ask AI about draft"
+      assistantLabel="Ask AI about draft — current editor"
+      assistantContext={() => ({
+        kind: 'draft',
+        label: 'Current editor excerpt (may include unsaved changes)',
+        excerpt: assistantEntryExcerpt(form),
+      })}
+      wide
+    >
       {candidate && (
         <div className="draft-recovery">
           <p>
@@ -1163,6 +1176,13 @@ export function EntryDetail({
       title={entry.title}
       eyebrow={`${displayType(entry).toUpperCase()} · ${entry.archivedAt ? 'ARCHIVED' : 'CODEX ENTRY'}`}
       onClose={onClose}
+      assistantText="Ask AI about entry"
+      assistantLabel="Ask AI about entry — selected entry"
+      assistantContext={() => ({
+        kind: 'entry',
+        label: 'Selected entry',
+        excerpt: assistantEntryExcerpt(entry),
+      })}
       drawer
     >
       <div className="detail-scroll">

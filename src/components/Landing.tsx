@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from 'react';
 import {
   ArrowDown,
   ArrowRight,
@@ -74,7 +74,13 @@ function PasswordField({
   );
 }
 
-export function RecoveryScreen({ onDone }: { onDone: () => void }) {
+export function RecoveryScreen({
+  onDone,
+  assistantAction,
+}: {
+  onDone: () => void;
+  assistantAction?: ReactNode;
+}) {
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -96,6 +102,7 @@ export function RecoveryScreen({ onDone }: { onDone: () => void }) {
   }
   return (
     <main className="recovery-screen">
+      {assistantAction}
       <div className="auth-card recovery-card">
         <div className="auth-card-mark">
           <MythosMark size={36} />
@@ -127,7 +134,7 @@ export function RecoveryScreen({ onDone }: { onDone: () => void }) {
   );
 }
 
-export function Landing({ onGuest }: { onGuest: () => void }) {
+export function Landing({ onGuest, assistantAction }: { onGuest: () => void; assistantAction?: ReactNode }) {
   const [mode, setMode] = useState<AuthMode>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -206,6 +213,7 @@ export function Landing({ onGuest }: { onGuest: () => void }) {
           </span>
         </a>
         <nav aria-label="Welcome navigation" className="landing-nav-links">
+          {assistantAction}
           <a href="#inside">Explore the Codex</a>
           <button type="button" onClick={() => chooseMode('signin', true)}>
             Sign in
