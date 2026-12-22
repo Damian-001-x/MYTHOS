@@ -119,6 +119,27 @@ try {
   await expect(contextualAssistant.getByRole('checkbox', { name: /I agree to send/ })).toBeDisabled();
   await contextualAssistant.getByRole('button', { name: 'Close dialog' }).click();
   await expect(launcher).toBeFocused();
+  const studioLauncher = page.getByRole('button', { name: 'Create & complete entries' });
+  await studioLauncher.click();
+  const studio = page.getByRole('dialog', { name: 'Create & complete entries' });
+  await expect(studio.getByRole('radio', { name: 'Create new entries' })).toBeChecked();
+  await expect(studio.getByRole('radio', { name: /Review first/ })).toBeChecked();
+  await studio.getByLabel('Creative brief').fill('A local preview that is never sent.');
+  await studio.getByLabel('Number of entries').selectOption('5');
+  await studio.getByRole('radio', { name: /Automatically save/ }).check();
+  await expect(studio.getByRole('region', { name: 'Exact AI requests to be sent' })).toContainText(
+    'A local preview that is never sent.',
+  );
+  await expect(studio.getByRole('checkbox', { name: /I agree to send/ })).toBeDisabled();
+  await studio.getByRole('radio', { name: 'Complete saved entries' }).check();
+  await studio.getByRole('checkbox', { name: /Elowen Veyr/ }).check();
+  await expect(studio.getByRole('region', { name: 'Exact AI requests to be sent' })).toContainText(
+    'Elowen Veyr',
+  );
+  expect(await studio.evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth)).toBe(true);
+  await studio.getByLabel('Creative guidance').clear();
+  await studio.getByRole('button', { name: 'Close dialog' }).click();
+  await expect(studioLauncher).toBeFocused();
   expect(assistantPosts).toBe(0);
 
   await page.evaluate(() => {
@@ -333,7 +354,7 @@ try {
     await api.dispose();
   }
   console.log(
-    'Anonymous deployment smoke passed: welcome, contextual assistant and draft preview, navigation, dashboard, search, Markdown blocks and import preview, detail prompts, connection editing, collection ordering, graph controls and SVG, appearance, models, admin denial, and API guards.',
+    'Anonymous deployment smoke passed: welcome, AI entry studio, contextual assistant and draft preview, navigation, dashboard, search, Markdown blocks and import preview, detail prompts, connection editing, collection ordering, graph controls and SVG, appearance, models, admin denial, and API guards.',
   );
 } finally {
   await browser.close();
