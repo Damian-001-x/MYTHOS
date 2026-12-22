@@ -6,7 +6,7 @@ import { createSampleWorkspace, workspaceSchema } from '../../src/lib/archive';
 const owner = '11111111-1111-4111-8111-111111111111';
 const other = '22222222-2222-4222-8222-222222222222';
 const directory = new URL('../../supabase/migrations/', import.meta.url);
-const visualMigration = '20261222092000_mythos_visual_views.sql';
+const visualMigration = '20261222184734_mythos_visual_views.sql';
 const prior = readdirSync(directory)
   .filter((name) => name.endsWith('.sql') && name < visualMigration)
   .sort()
