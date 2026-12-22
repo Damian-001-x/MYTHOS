@@ -48,13 +48,15 @@ import {
 import { MythosMark } from './components/Visuals';
 import { cloudStatus } from './components/CloudSettings';
 import { AssistantPage } from './components/Assistant';
+import { AiEntryStudio } from './components/AiEntryStudio';
 import { AssistantLauncherContext } from './components/AssistantLauncherContext';
 import { ContextualAssistant } from './components/ContextualAssistant';
 import { AdminPage } from './components/Admin';
 import type { AssistantSource } from './lib/assistant-context';
 import { useAdminAccess } from './hooks/useAdminAccess';
 import { useCloudArchive, type CloudArchive } from './hooks/useCloudArchive';
-import { removeDraft, type DraftCleanup, type RecoverableDraft } from './lib/drafts';
+import { draftKey, removeDraft, type DraftCleanup, type RecoverableDraft } from './lib/drafts';
+import { applyAiEntryBatch, type AiEntryApplication, type AiEntryApplyResult } from './lib/ai-entries';
 import { makeEntriesCsv, makeStaticHtml } from './lib/exports';
 import { isLocationParentType, LOCATION_PARENT_TYPE, validateLocationParent } from './lib/locations';
 import { editRelationship } from './lib/relationship-edit';
@@ -405,6 +407,7 @@ export default function App() {
     area: Page;
     source?: AssistantSource;
   } | null>(null);
+  const [entryStudio, setEntryStudio] = useState<{ scope: string; entryId?: string } | null>(null);
   const [toast, setToast] = useState('');
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const replaceFromCloud = useCallback((next: Workspace, expectedStored: string | null | undefined) => {
@@ -425,15 +428,22 @@ export default function App() {
   const adminAccess = useAdminAccess(cloud.session);
   const searchScope = `${draftScope}:${cloud.session?.user.id ?? 'local'}`;
   const visibleRecentSearches = recentSearches.scope === searchScope ? recentSearches.terms : [];
-  const archiveIdentity = useRef({ workspace, scope: searchScope, cloudBusy: cloud.busy, page });
-  archiveIdentity.current = { workspace, scope: searchScope, cloudBusy: cloud.busy, page };
+  const archiveIdentity = useRef({
+    workspace,
+    scope: searchScope,
+    cloudBusy: cloud.busy,
+    storageBlocked,
+    page,
+  });
+  archiveIdentity.current = { workspace, scope: searchScope, cloudBusy: cloud.busy, storageBlocked, page };
 
   // Recent searches exist only in memory. Never carry them across a universe or
   // account change, even if a search dialog happens to be open at the time.
   useEffect(() => {
     setRecentSearches({ scope: searchScope, terms: [] });
-    // Never retain an excerpt or answer across an account or universe change.
+    // Never retain an excerpt, suggestion, or pending write across an account or universe change.
     setContextualAssistant(null);
+    setEntryStudio(null);
   }, [searchScope]);
 
   const notify = useCallback((message: string) => {
@@ -997,6 +1007,59 @@ export default function App() {
     setContextualAssistant({ scope: searchScope, area: page, source });
   }
 
+  function openEntryStudio(entryId?: string) {
+    if (cloud.busy) return;
+    setEntryStudio({ scope: searchScope, entryId });
+  }
+
+  function applyAiEntries(
+    base: Workspace,
+    scope: string,
+    application: AiEntryApplication,
+  ): AiEntryApplyResult {
+    const identity = archiveIdentity.current;
+    if (identity.workspace !== base || identity.scope !== scope || identity.cloudBusy)
+      return {
+        ok: false,
+        message: 'The archive or account changed while AI was working. Nothing was saved; start again.',
+      };
+    if (identity.storageBlocked)
+      return { ok: false, message: 'Browser storage needs attention. Nothing was saved.' };
+    try {
+      const before = localStorage.getItem(STORAGE_KEY);
+      if (before !== lastStored.current)
+        return { ok: false, message: 'The archive changed in another tab. Nothing was saved; reload first.' };
+      if (application.kind === 'complete') {
+        for (const item of application.entries) {
+          // Any draft bytes may contain newer work, even if they cannot be
+          // parsed. A storage read error must also fail closed, not look empty.
+          if (item.selected.length && localStorage.getItem(draftKey(draftScope, item.id)) !== null)
+            return {
+              ok: false,
+              message:
+                'An entry has an unsaved browser draft. Restore or discard that draft before applying AI changes.',
+            };
+        }
+      }
+      const result = applyAiEntryBatch(base, application);
+      if (!result.ok || result.workspace === base) return result;
+      if (localStorage.getItem(STORAGE_KEY) !== before)
+        return { ok: false, message: 'The archive changed in another tab. Nothing was saved; reload first.' };
+      // Persist first: if quota or storage fails, leave both the in-memory and
+      // cloud-linked archives untouched and keep the proposals available.
+      const serialized = JSON.stringify({ ...result.workspace, _localDraftScope: draftScope });
+      localStorage.setItem(STORAGE_KEY, serialized);
+      lastStored.current = serialized;
+      setWorkspace(result.workspace);
+      return result;
+    } catch {
+      return {
+        ok: false,
+        message: 'Could not save to browser storage. Nothing was changed; free space or export a backup.',
+      };
+    }
+  }
+
   const shared = {
     workspace,
     onOpen: openEntry,
@@ -1138,7 +1201,12 @@ export default function App() {
             ) : page === 'relationships' ? (
               <RelationshipsPage key={searchScope} {...shared} onConnect={(id) => setConnectId(id)} />
             ) : page === 'assistant' ? (
-              <AssistantPage workspace={workspace} cloud={cloud} onOpen={openEntry} />
+              <AssistantPage
+                workspace={workspace}
+                cloud={cloud}
+                onOpen={openEntry}
+                onOpenEntryStudio={() => openEntryStudio()}
+              />
             ) : page === 'admin' ? (
               <AdminPage key={cloud.session?.user.id || 'signed-out'} cloud={cloud} access={adminAccess} />
             ) : page === 'settings' ? (
@@ -1200,6 +1268,8 @@ export default function App() {
             setEditor({ entry: selected, type: selected.type });
             setSelectedId(null);
           }}
+          onCompleteWithAi={() => openEntryStudio(selected.id)}
+          aiBlocked={cloud.busy}
           onFavorite={() => toggleFavorite(selected.id)}
           onArchive={() => archiveEntry(selected.id)}
           onOpenEntry={openEntry}
@@ -1318,6 +1388,18 @@ export default function App() {
             navigate('overview');
             notify('Backup loaded.');
           }}
+        />
+      )}
+      {entryStudio && entryStudio.scope === searchScope && (
+        <AiEntryStudio
+          key={`${entryStudio.scope}:${entryStudio.entryId ?? 'new'}`}
+          workspace={workspace}
+          scope={entryStudio.scope}
+          cloud={cloud}
+          initialEntryId={entryStudio.entryId}
+          canSave={!storageBlocked && !cloud.busy}
+          onApply={applyAiEntries}
+          onClose={() => setEntryStudio(null)}
         />
       )}
       {contextualAssistant && contextualAssistant.scope === searchScope && (

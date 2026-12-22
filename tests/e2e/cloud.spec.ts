@@ -278,6 +278,97 @@ test('requires an explicit upload, autosaves, and protects a newer cloud revisio
   );
 });
 
+test('syncs AI-created entries and preserves local changes on a cloud conflict', async ({ page }) => {
+  const cloud = await mockCloud(page);
+  let generated = 0;
+  await page.route('**/api/assistant', async (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ai_enabled: true,
+          account_limit: 10,
+          global_limit: 100,
+          profiles: [
+            {
+              id: 'gemini-primary',
+              provider: 'gemini',
+              configured: true,
+              enabled: true,
+              model: 'gemini-test',
+            },
+            { id: 'gemini-alternate', provider: 'gemini', configured: false, enabled: true, model: null },
+            { id: 'openai', provider: 'openai', configured: false, enabled: true, model: null },
+            { id: 'anthropic', provider: 'anthropic', configured: false, enabled: true, model: null },
+          ],
+        }),
+      });
+    }
+    const body = route.request().postDataJSON() as { profile: string; expectedModel: string };
+    generated += 1;
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        answer: JSON.stringify({
+          entries: [
+            {
+              title: generated === 1 ? 'The Synced Library' : 'The Local Observatory',
+              type: 'Lore',
+              summary: 'A new fictional place.',
+            },
+          ],
+        }),
+        remaining: 10 - generated,
+        profile: body.profile,
+        model: body.expectedModel,
+      }),
+    });
+  });
+  page.on('dialog', (dialog) => dialog.accept());
+  await openLocalArchive(page, '/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Assistant', exact: true }).click();
+  await page.getByRole('button', { name: 'Create & complete entries' }).click();
+  const studio = page.getByRole('dialog', { name: 'Create & complete entries' });
+  await expect(studio.getByLabel('AI model')).toContainText('gemini-test');
+  await studio.getByLabel('Creative brief').fill('A fictional library.');
+  await studio.getByRole('radio', { name: /Automatically save/ }).check();
+  await studio.getByRole('checkbox', { name: /I agree to send/ }).check();
+  await studio.getByRole('button', { name: 'Generate entries' }).click();
+  await expect(studio.getByRole('status').filter({ hasText: '1 new entry added as Draft' })).toBeVisible();
+  await expect.poll(() => cloud.remote?.revision).toBe(2);
+  await expect(page.locator('.profile-status')).toHaveAttribute('title', 'Saved to cloud');
+  expect(cloud.remote?.workspace.entries.find((entry) => entry.title === 'The Synced Library')).toMatchObject(
+    {
+      type: 'Lore',
+      status: 'Draft',
+    },
+  );
+
+  cloud.changeRemotely();
+  await studio.getByLabel('Creative brief').fill('A fictional observatory.');
+  await studio.getByRole('checkbox', { name: /I agree to send/ }).check();
+  await studio.getByRole('button', { name: 'Generate entries' }).click();
+  await expect.poll(() => cloud.writes).toBe(3);
+  await expect(page.locator('.profile-status')).toHaveAttribute('title', 'Cloud conflict');
+  expect(cloud.remote?.workspace.universe.name).toBe('A newer cloud universe');
+  expect(cloud.remote?.workspace.entries.some((entry) => entry.title === 'The Local Observatory')).toBe(
+    false,
+  );
+  const local = await page.evaluate(() => JSON.parse(localStorage.getItem('mythos-codex.workspace.v1')!));
+  expect(local.entries.some((entry: { title: string }) => entry.title === 'The Local Observatory')).toBe(
+    true,
+  );
+  await studio.getByRole('button', { name: 'Close dialog' }).click();
+  await expect(page.getByRole('alert')).toContainText('newer cloud version');
+});
+
 test('syncs a retargeted connection and preserves its identity after reconnecting', async ({ page }) => {
   const cloud = await mockCloud(page);
   page.on('dialog', (dialog) => dialog.accept());

@@ -422,10 +422,12 @@ export function AssistantPage({
   workspace,
   cloud,
   onOpen,
+  onOpenEntryStudio,
 }: {
   workspace: Workspace;
   cloud: CloudArchive;
   onOpen: (id: string) => void;
+  onOpenEntryStudio: () => void;
 }) {
   const [selectedId, setSelectedId] = useState('');
   const active = useMemo(() => workspace.entries.filter((entry) => !entry.archivedAt), [workspace.entries]);
@@ -488,6 +490,21 @@ export function AssistantPage({
         </div>
         <span className="assistant-hero-label">GEMINI FIRST · YOUR CHOICE ALWAYS</span>
       </div>
+      <section className="ai-studio-launch" aria-labelledby="entry-studio-heading">
+        <div>
+          <p className="eyebrow">✦ FROM IDEA TO ARCHIVE</p>
+          <h2 id="entry-studio-heading">Give your world more stories</h2>
+          <p>Create entries in any category or complete saved entries, with review and automatic options.</p>
+        </div>
+        <button
+          type="button"
+          className="button button-gold"
+          onClick={onOpenEntryStudio}
+          disabled={cloud.busy}
+        >
+          <Sparkles size={16} /> Create &amp; complete entries
+        </button>
+      </section>
       <div className="assistant-layout">
         <section className="settings-card assistant-main" aria-labelledby="assistant-heading">
           <div className="settings-title">

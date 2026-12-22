@@ -19,6 +19,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Sparkles,
   Table2,
   Trash2,
   Upload,
@@ -1188,6 +1189,8 @@ export function EntryDetail({
   relationships,
   onClose,
   onEdit,
+  onCompleteWithAi,
+  aiBlocked,
   onFavorite,
   onArchive,
   onOpenEntry,
@@ -1201,6 +1204,8 @@ export function EntryDetail({
   relationships: Relationship[];
   onClose: () => void;
   onEdit: () => void;
+  onCompleteWithAi: () => void;
+  aiBlocked: boolean;
   onFavorite: () => void;
   onArchive: () => void;
   onOpenEntry: (id: string) => void;
@@ -1266,6 +1271,13 @@ export function EntryDetail({
           <div className="detail-actions">
             <button className="button button-gold" onClick={onEdit}>
               Edit entry
+            </button>
+            <button
+              className="button button-subtle"
+              onClick={onCompleteWithAi}
+              disabled={!!entry.archivedAt || aiBlocked}
+            >
+              <Sparkles size={15} /> Complete with AI
             </button>
             <button className="button button-subtle" onClick={onConnect} disabled={!!entry.archivedAt}>
               <Link2 size={15} /> Connect

@@ -23,17 +23,23 @@ async function mockService(
     adminDelayMs?: number;
     assistantDelayMs?: number;
     assistantFailures?: number;
+    assistantFailureOn?: number;
+    accountLimit?: number;
     modelChangedOnce?: boolean;
     geminiConfigured?: boolean;
+    assistantAnswer?:
+      | string
+      | ((body: { profile: string; expectedModel: string; question: string; context: string }) => string);
   } = {},
 ) {
   const requests: Array<{ path: string; body: unknown }> = [];
   let assistantFailures = options.assistantFailures ?? 0;
+  let assistantPosts = 0;
   let modelChangedOnce = options.modelChangedOnce ?? false;
   let primaryModel = 'gemini-test-primary';
   let expired = 2;
   let aiEnabled = true;
-  let accountLimit = 10;
+  let accountLimit = options.accountLimit ?? 10;
   let globalLimit = 100;
   const providers = { gemini: true, openai: true, anthropic: true };
   const slots: Record<
@@ -214,8 +220,14 @@ async function mockService(
         }),
       });
     }
-    const body = route.request().postDataJSON() as { profile: string; expectedModel: string };
+    const body = route.request().postDataJSON() as {
+      profile: string;
+      expectedModel: string;
+      question: string;
+      context: string;
+    };
     requests.push({ path: '/api/assistant', body });
+    assistantPosts += 1;
     if (modelChangedOnce) {
       modelChangedOnce = false;
       primaryModel = 'gemini-test-primary-updated';
@@ -229,8 +241,8 @@ async function mockService(
     }
     if (options.assistantDelayMs)
       await new Promise((resolve) => setTimeout(resolve, options.assistantDelayMs));
-    if (assistantFailures > 0) {
-      assistantFailures -= 1;
+    if (assistantFailures > 0 || options.assistantFailureOn === assistantPosts) {
+      assistantFailures = Math.max(0, assistantFailures - 1);
       return route.fulfill({
         status: 429,
         contentType: 'application/json',
@@ -244,7 +256,10 @@ async function mockService(
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
-        answer: 'A reviewable suggestion, not a canon edit.',
+        answer:
+          typeof options.assistantAnswer === 'function'
+            ? options.assistantAnswer(body)
+            : (options.assistantAnswer ?? 'A reviewable suggestion, not a canon edit.'),
         remaining: 9,
         profile: body.profile,
         model: body.expectedModel,
@@ -1354,4 +1369,497 @@ test('keeps a shared reader and its link private while offering an authenticated
     assistant.getByText('Sign in to a confirmed MYTHOS account in another tab to use AI here.'),
   ).toBeVisible();
   await expect(assistant.getByRole('checkbox', { name: /I agree to send/ })).toBeDisabled();
+});
+
+const aiEntries = (entries: Record<string, unknown>[]) => JSON.stringify({ entries });
+const workspaceKey = 'mythos-codex.workspace.v1';
+
+async function openAiEntryStudio(page: Page) {
+  await page.getByRole('button', { name: 'Create & complete entries' }).click();
+  const studio = page.getByRole('dialog', { name: 'Create & complete entries' });
+  await expect(studio.getByLabel('AI model')).toContainText('gemini-test-primary');
+  return studio;
+}
+
+test('AI entry studio reviews selected new entries and binds consent to the exact plan', async ({ page }) => {
+  const requests = await mockService(page, false, {
+    assistantAnswer: aiEntries([
+      {
+        title: 'The Drowned Archive',
+        type: 'World',
+        summary: 'A library beneath the sea.',
+        body: 'A city remembers.',
+      },
+      {
+        title: 'The Wayfinder',
+        type: 'Custom',
+        customType: 'Deity',
+        fields: [{ label: 'Domain', value: 'Lost roads' }],
+        status: 'Canon',
+        image: 'https://invalid.example/cover',
+      },
+    ]),
+  });
+  await page.goto('/#assistant');
+  await signInFromLanding(page);
+  const studio = await openAiEntryStudio(page);
+  await studio.getByLabel('Creative brief').fill('Create a sea library and the god of lost roads.');
+  await studio.getByLabel('Number of entries').selectOption('2');
+  const consent = studio.getByRole('checkbox', { name: /I agree to send/ });
+  await consent.check();
+  await studio.getByRole('radio', { name: /Automatically save/ }).check();
+  await expect(consent).not.toBeChecked();
+  await studio.getByRole('radio', { name: /Review first/ }).check();
+  await expect(consent).not.toBeChecked();
+  const exactPreview = await studio
+    .getByRole('region', { name: 'Exact AI requests to be sent' })
+    .textContent();
+  expect(exactPreview).toContain('Create a sea library and the god of lost roads.');
+  const before = await page.evaluate((key) => localStorage.getItem(key), workspaceKey);
+  await consent.check();
+  await studio.getByRole('button', { name: 'Generate entries' }).click();
+  const results = studio.getByRole('region', { name: 'AI entry suggestions' });
+  await expect(results.getByText('The Drowned Archive', { exact: false }).first()).toBeVisible();
+  expect(await page.evaluate((key) => localStorage.getItem(key), workspaceKey)).toBe(before);
+  await results.getByRole('checkbox', { name: /Add The Drowned Archive/ }).uncheck();
+  await results.getByRole('button', { name: 'Apply selected suggestions' }).click();
+  await expect(studio.getByRole('status').filter({ hasText: '1 new entry added as Draft' })).toBeVisible();
+  const stored = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), workspaceKey);
+  const newEntry = stored.entries.find((entry: { title: string }) => entry.title === 'The Wayfinder');
+  expect(newEntry).toMatchObject({
+    type: 'Custom',
+    customType: 'Deity',
+    status: 'Draft',
+    image: '',
+    fields: [{ label: 'Domain', value: 'Lost roads' }],
+  });
+  expect(stored.entries.some((entry: { title: string }) => entry.title === 'The Drowned Archive')).toBe(
+    false,
+  );
+  const sent = requests.find((item) => item.path === '/api/assistant')!.body as {
+    question: string;
+    context: string;
+    expectedModel: string;
+  };
+  expect(sent.question).toContain('Create a sea library and the god of lost roads.');
+  expect(sent.context).toBe('');
+  expect(sent.expectedModel).toBe('gemini-test-primary');
+});
+
+test('AI entry studio automatically adds new drafts but skips existing and duplicate titles', async ({
+  page,
+}) => {
+  await mockService(page, false, {
+    assistantAnswer: aiEntries([
+      { title: 'Elowen Veyr', type: 'Character', body: 'Do not create a duplicate.' },
+      { title: 'The New Moon', type: 'Event', eventDate: 'Year 40', eventOrder: 40 },
+      { title: 'the new moon', type: 'Event', eventDate: 'Duplicate' },
+    ]),
+  });
+  await page.goto('/#assistant');
+  await signInFromLanding(page);
+  const studio = await openAiEntryStudio(page);
+  await studio.getByLabel('Creative brief').fill('Make three related entries.');
+  await studio.getByLabel('Number of entries').selectOption('3');
+  await studio.getByRole('radio', { name: /Automatically save/ }).check();
+  await studio.getByRole('checkbox', { name: /I agree to send/ }).check();
+  await studio.getByRole('button', { name: 'Generate entries' }).click();
+  await expect(studio.getByRole('status').filter({ hasText: '2 entries were skipped' })).toBeVisible();
+  await expect(studio.getByRole('region', { name: 'AI entry suggestions' })).toHaveCount(0);
+  const stored = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), workspaceKey);
+  expect(
+    stored.entries.filter((entry: { title: string }) => entry.title.toLowerCase() === 'the new moon'),
+  ).toHaveLength(1);
+  expect(stored.entries.find((entry: { title: string }) => entry.title === 'The New Moon')).toMatchObject({
+    status: 'Draft',
+    eventDate: 'Year 40',
+    eventOrder: 40,
+  });
+  expect(stored.entries.filter((entry: { title: string }) => entry.title === 'Elowen Veyr')).toHaveLength(1);
+});
+
+test('AI entry studio reviews individual additions to a saved entry and keeps revision history', async ({
+  page,
+}) => {
+  const requests = await mockService(page, false, {
+    assistantAnswer: aiEntries([
+      {
+        title: 'A dangerous rewrite',
+        summary: 'Replace the old summary',
+        body: 'A new chapter begins.',
+        fields: [{ label: 'Secret', value: 'A hidden star' }],
+        tags: ['New tag'],
+      },
+    ]),
+  });
+  await page.goto('/#characters');
+  await signInFromLanding(page);
+  await page.locator('.entry-card-main').filter({ hasText: 'Elowen Veyr' }).click();
+  const detail = page.getByRole('dialog', { name: 'Elowen Veyr' });
+  const opener = detail.getByRole('button', { name: 'Complete with AI' });
+  await opener.click();
+  const studio = page.getByRole('dialog', { name: 'Create & complete entries' });
+  await expect(studio.getByRole('radio', { name: 'Complete saved entries' })).toBeChecked();
+  await expect(studio.getByRole('checkbox', { name: /Elowen Veyr/ })).toBeChecked();
+  const preview = studio.getByRole('region', { name: 'Exact AI requests to be sent' });
+  await expect(preview).toContainText('Elowen Veyr');
+  await expect(preview).not.toContainText('The Astral Compass');
+  await expect(preview).not.toContainText('/images/character.webp');
+  const before = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), workspaceKey);
+  const original = before.entries.find((entry: { id: string }) => entry.id === 'el-01');
+  await studio.getByRole('checkbox', { name: /I agree to send/ }).check();
+  await studio.getByRole('button', { name: 'Generate completions' }).click();
+  const results = studio.getByRole('region', { name: 'AI entry suggestions' });
+  await expect(results.getByRole('checkbox', { name: 'Append to story & notes' })).not.toBeChecked();
+  await results.getByRole('checkbox', { name: 'Append to story & notes' }).check();
+  await results.getByRole('checkbox', { name: 'Detail: Secret' }).uncheck();
+  await results.getByRole('button', { name: 'Apply selected suggestions' }).click();
+  const after = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), workspaceKey);
+  const updated = after.entries.find((entry: { id: string }) => entry.id === 'el-01');
+  expect(updated.title).toBe(original.title);
+  expect(updated.summary).toBe(original.summary);
+  expect(updated.body).toBe(`${original.body}\n\nA new chapter begins.`);
+  expect(updated.fields).toEqual(original.fields);
+  expect(updated.revisions[0].snapshot.body).toBe(original.body);
+  expect(updated.status).toBe(original.status);
+  const sent = requests.find((item) => item.path === '/api/assistant')!.body as { context: string };
+  expect(sent.context).toContain('Elowen Veyr');
+  expect(sent.context).not.toContain('/images/character.webp');
+  await studio.getByRole('button', { name: 'Close dialog' }).click();
+  await expect(opener).toBeFocused();
+});
+
+test('AI entry studio automatically fills a selected batch, stopping safely on provider failure', async ({
+  page,
+}) => {
+  const requests = await mockService(page, false, {
+    assistantFailureOn: 2,
+    assistantAnswer: aiEntries([
+      {
+        body: 'Must not replace notes',
+        summary: 'Must not replace description',
+        fields: [{ label: 'AI detail', value: 'A new detail' }],
+      },
+    ]),
+  });
+  await page.goto('/#assistant');
+  await signInFromLanding(page);
+  const studio = await openAiEntryStudio(page);
+  await studio.getByRole('radio', { name: 'Complete saved entries' }).check();
+  await studio.getByRole('checkbox', { name: /Elowen Veyr/ }).check();
+  await studio.getByRole('checkbox', { name: /The Crownlands of Aether/ }).check();
+  await studio.getByRole('radio', { name: /Automatically save/ }).check();
+  const before = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), workspaceKey);
+  await studio.getByRole('checkbox', { name: /I agree to send/ }).check();
+  await studio.getByRole('button', { name: 'Generate completions' }).click();
+  await expect(studio.getByRole('status').filter({ hasText: '1 change added to 1 entry' })).toBeVisible();
+  await expect(studio.getByRole('alert')).toContainText('provider quota and billing');
+  await expect(studio.getByRole('checkbox', { name: /Elowen Veyr/ })).not.toBeChecked();
+  await expect(studio.getByRole('checkbox', { name: /The Crownlands of Aether/ })).toBeChecked();
+  const after = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), workspaceKey);
+  const original = before.entries.find((entry: { id: string }) => entry.id === 'el-01');
+  const updated = after.entries.find((entry: { id: string }) => entry.id === 'el-01');
+  expect(updated.summary).toBe(original.summary);
+  expect(updated.body).toBe(original.body);
+  expect(updated.fields).toContainEqual({ label: 'AI detail', value: 'A new detail' });
+  expect(updated.revisions).toHaveLength(1);
+  expect(after.entries.find((entry: { id: string }) => entry.id === 'world-01')).toEqual(
+    before.entries.find((entry: { id: string }) => entry.id === 'world-01'),
+  );
+  const sent = requests
+    .filter((item) => item.path === '/api/assistant')
+    .map((item) => item.body as { context: string });
+  expect(sent).toHaveLength(2);
+  expect(sent[0].context).toContain('Elowen Veyr');
+  expect(sent[0].context).not.toContain('The Crownlands of Aether');
+  expect(sent[1].context).toContain('The Crownlands of Aether');
+});
+
+test('AI entry studio rejects malformed responses and reconsents after a model change', async ({ page }) => {
+  const requests = await mockService(page, false, { modelChangedOnce: true, assistantAnswer: 'not JSON' });
+  await page.goto('/#assistant');
+  await signInFromLanding(page);
+  const studio = await openAiEntryStudio(page);
+  await studio.getByLabel('Creative brief').fill('Create a character.');
+  const before = await page.evaluate((key) => localStorage.getItem(key), workspaceKey);
+  const consent = studio.getByRole('checkbox', { name: /I agree to send/ });
+  await consent.check();
+  await studio.getByRole('button', { name: 'Generate entries' }).click();
+  await expect(studio.getByRole('alert')).toContainText('selected AI model changed');
+  await expect(studio.getByLabel('AI model')).toContainText('gemini-test-primary-updated');
+  await expect(consent).not.toBeChecked();
+  await consent.check();
+  await studio.getByRole('button', { name: 'Generate entries' }).click();
+  await expect(studio.getByRole('alert')).toContainText('did not return valid entry data');
+  await expect(consent).not.toBeChecked();
+  expect(await page.evaluate((key) => localStorage.getItem(key), workspaceKey)).toBe(before);
+  expect(requests.filter((item) => item.path === '/api/assistant')).toHaveLength(2);
+});
+
+test('AI entry studio does not apply a late automatic response after closing', async ({ page }) => {
+  await mockService(page, false, {
+    assistantDelayMs: 1200,
+    assistantAnswer: aiEntries([{ title: 'Should not be saved', type: 'Lore' }]),
+  });
+  await page.goto('/#assistant');
+  await signInFromLanding(page);
+  const studio = await openAiEntryStudio(page);
+  await studio.getByLabel('Creative brief').fill('A secret story.');
+  await studio.getByRole('radio', { name: /Automatically save/ }).check();
+  await studio.getByRole('checkbox', { name: /I agree to send/ }).check();
+  const sent = page.waitForRequest(
+    (request) => request.url().endsWith('/api/assistant') && request.method() === 'POST',
+  );
+  await studio.getByRole('button', { name: 'Generate entries' }).click();
+  await sent;
+  page.once('dialog', (dialog) => dialog.accept());
+  await studio.getByRole('button', { name: 'Close dialog' }).click();
+  await expect(studio).toHaveCount(0);
+  await page.waitForTimeout(1500);
+  const stored = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), workspaceKey);
+  expect(stored.entries.some((entry: { title: string }) => entry.title === 'Should not be saved')).toBe(
+    false,
+  );
+});
+
+test('AI entry studio discards an in-flight automatic result when the account changes', async ({ page }) => {
+  await mockService(page, false, {
+    assistantDelayMs: 1200,
+    assistantAnswer: aiEntries([{ title: 'Old account suggestion', type: 'Lore' }]),
+  });
+  await page.goto('/#assistant');
+  await signInFromLanding(page);
+  const studio = await openAiEntryStudio(page);
+  await studio.getByLabel('Creative brief').fill('A private idea.');
+  await studio.getByRole('radio', { name: /Automatically save/ }).check();
+  await studio.getByRole('checkbox', { name: /I agree to send/ }).check();
+  const response = page.waitForResponse(
+    (item) => item.url().endsWith('/api/assistant') && item.request().method() === 'POST',
+  );
+  const sent = page.waitForRequest(
+    (request) => request.url().endsWith('/api/assistant') && request.method() === 'POST',
+  );
+  await studio.getByRole('button', { name: 'Generate entries' }).click();
+  await sent;
+  await page.evaluate(() => {
+    const channel = new BroadcastChannel('sb-cloud-test-auth-token');
+    channel.postMessage({ event: 'SIGNED_OUT', session: null });
+    setTimeout(() => channel.close(), 100);
+  });
+  await expect(studio).toHaveCount(0);
+  await response;
+  const stored = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), workspaceKey);
+  expect(stored.entries.some((entry: { title: string }) => entry.title === 'Old account suggestion')).toBe(
+    false,
+  );
+  await page.getByRole('button', { name: 'Create & complete entries' }).click();
+  const nextStudio = page.getByRole('dialog', { name: 'Create & complete entries' });
+  await expect(nextStudio.getByLabel('Creative brief')).toHaveValue('');
+  await expect(nextStudio.getByRole('checkbox', { name: /I agree to send/ })).toBeDisabled();
+});
+
+test('AI entry studio stays accessible at a narrow width', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  await mockService(page);
+  await page.goto('/#assistant');
+  await signInFromLanding(page);
+  const studio = await openAiEntryStudio(page);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  expect(await studio.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await wcag(page);
+});
+
+test('AI entry studio reviews additions accessibly in the narrow light palette', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.addInitScript(({ key, appearance }) => localStorage.setItem(key, JSON.stringify(appearance)), {
+    key: APPEARANCE_STORAGE_KEY,
+    appearance: { ...DEFAULT_APPEARANCE, colors: APPEARANCE_PRESETS[4].colors },
+  });
+  await mockService(page, false, {
+    assistantAnswer: aiEntries([{ fields: [{ label: 'Secret', value: 'A hidden star' }] }]),
+  });
+  await page.goto('/#assistant');
+  await signInFromLanding(page);
+  const studio = await openAiEntryStudio(page);
+  await studio.getByRole('radio', { name: 'Complete saved entries' }).check();
+  await studio.getByRole('checkbox', { name: /Elowen Veyr/ }).check();
+  await studio.getByRole('checkbox', { name: /I agree to send/ }).check();
+  await studio.getByRole('button', { name: 'Generate completions' }).click();
+  const results = studio.getByRole('region', { name: 'AI entry suggestions' });
+  await expect(results.getByRole('checkbox', { name: 'Detail: Secret' })).toBeChecked();
+  await expect(studio.getByRole('radio', { name: 'Create new entries' })).toBeDisabled();
+  await expect(studio.getByRole('checkbox', { name: /Elowen Veyr/ })).toBeDisabled();
+  await expect(studio.getByLabel('Creative guidance')).toBeDisabled();
+  const list = studio.getByRole('group', { name: 'Entries to complete' });
+  await list.focus();
+  await expect(list).toBeFocused();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  expect(await studio.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await wcag(page);
+});
+
+test('AI entry studio selects all but previews and processes only the allowed batch', async ({ page }) => {
+  const requests = await mockService(page, false, {
+    accountLimit: 2,
+    assistantAnswer: aiEntries([{ fields: [{ label: 'Possibility', value: 'A new thread' }] }]),
+  });
+  await page.goto('/#assistant');
+  await signInFromLanding(page);
+  const studio = await openAiEntryStudio(page);
+  await studio.getByRole('radio', { name: 'Complete saved entries' }).check();
+  await studio.getByRole('button', { name: 'Select all active (10)' }).click();
+  await expect(studio.getByText('10 selected', { exact: true })).toBeVisible();
+  await expect(studio.getByText(/8 selected entries remain for a later run/)).toBeVisible();
+  const preview = studio.getByRole('region', { name: 'Exact AI requests to be sent' });
+  await expect(preview.locator('details')).toHaveCount(3); // Two requests plus the fixed instruction.
+  await studio.getByRole('radio', { name: /Automatically save/ }).check();
+  await studio.getByRole('checkbox', { name: /I agree to send the displayed 2 requests/ }).check();
+  await studio.getByRole('button', { name: 'Generate completions' }).click();
+  await expect(studio.getByRole('status').filter({ hasText: '2 changes added to 2 entries' })).toBeVisible();
+  await expect(studio.getByText('8 selected', { exact: true })).toBeVisible();
+  expect(requests.filter((item) => item.path === '/api/assistant')).toHaveLength(2);
+});
+
+test('AI entry studio refuses to apply over an unreadable or unsaved editor draft', async ({ page }) => {
+  await mockService(page, false, {
+    assistantAnswer: aiEntries([{ fields: [{ label: 'New idea', value: 'A hidden trail' }] }]),
+  });
+  await page.goto('/#assistant');
+  await signInFromLanding(page);
+  await page.waitForFunction((key) => localStorage.getItem(key) !== null, workspaceKey);
+  await page.evaluate((key) => {
+    const archive = JSON.parse(localStorage.getItem(key)!);
+    const draftKey = `mythos-codex.editor-draft.v1.${JSON.stringify([archive._localDraftScope, 'el-01'])}`;
+    localStorage.setItem(draftKey, 'unreadable newer draft');
+  }, workspaceKey);
+  const before = await page.evaluate((key) => localStorage.getItem(key), workspaceKey);
+  const studio = await openAiEntryStudio(page);
+  await studio.getByRole('radio', { name: 'Complete saved entries' }).check();
+  await studio.getByRole('checkbox', { name: /Elowen Veyr/ }).check();
+  await studio.getByRole('radio', { name: /Automatically save/ }).check();
+  await studio.getByRole('checkbox', { name: /I agree to send/ }).check();
+  await studio.getByRole('button', { name: 'Generate completions' }).click();
+  await expect(studio.getByRole('alert')).toContainText('unsaved browser draft');
+  await expect(studio.getByRole('region', { name: 'AI entry suggestions' })).toBeVisible();
+  expect(await page.evaluate((key) => localStorage.getItem(key), workspaceKey)).toBe(before);
+  expect(
+    await page.evaluate(() =>
+      Object.keys(localStorage).some((key) => localStorage.getItem(key) === 'unreadable newer draft'),
+    ),
+  ).toBe(true);
+});
+
+test('AI entry studio fails closed when draft storage cannot be read', async ({ page }) => {
+  await mockService(page, false, {
+    assistantDelayMs: 900,
+    assistantAnswer: aiEntries([{ fields: [{ label: 'New idea', value: 'A hidden trail' }] }]),
+  });
+  await page.goto('/#assistant');
+  await signInFromLanding(page);
+  const studio = await openAiEntryStudio(page);
+  await studio.getByRole('radio', { name: 'Complete saved entries' }).check();
+  await studio.getByRole('checkbox', { name: /Elowen Veyr/ }).check();
+  await studio.getByRole('radio', { name: /Automatically save/ }).check();
+  await studio.getByRole('checkbox', { name: /I agree to send/ }).check();
+  const before = await page.evaluate((key) => localStorage.getItem(key), workspaceKey);
+  const sent = page.waitForRequest(
+    (request) => request.url().endsWith('/api/assistant') && request.method() === 'POST',
+  );
+  await studio.getByRole('button', { name: 'Generate completions' }).click();
+  await sent;
+  await page.evaluate(() => {
+    const original = Storage.prototype.getItem;
+    (window as typeof window & { originalGetItem?: typeof Storage.prototype.getItem }).originalGetItem =
+      original;
+    Storage.prototype.getItem = function (name) {
+      if (name.startsWith('mythos-codex.editor-draft.v1.'))
+        throw new DOMException('Blocked', 'SecurityError');
+      return original.call(this, name);
+    };
+  });
+  await expect(studio.getByRole('alert')).toContainText('Could not save to browser storage');
+  expect(await page.evaluate((key) => localStorage.getItem(key), workspaceKey)).toBe(before);
+  const results = studio.getByRole('region', { name: 'AI entry suggestions' });
+  await expect(results.getByRole('checkbox', { name: 'Detail: New idea' })).toBeChecked();
+  await page.evaluate(() => {
+    Storage.prototype.getItem = (
+      window as typeof window & { originalGetItem: typeof Storage.prototype.getItem }
+    ).originalGetItem;
+  });
+  await results.getByRole('button', { name: 'Apply selected suggestions' }).click();
+  await expect(studio.getByRole('status').filter({ hasText: '1 change added to 1 entry' })).toBeVisible();
+});
+
+test('AI entry studio keeps proposals when browser storage fails, then permits reviewed retry', async ({
+  page,
+}) => {
+  await mockService(page, false, {
+    assistantDelayMs: 900,
+    assistantAnswer: aiEntries([{ title: 'The Glass Garden', type: 'World', summary: 'A world of glass.' }]),
+  });
+  await page.goto('/#assistant');
+  await signInFromLanding(page);
+  const studio = await openAiEntryStudio(page);
+  await studio.getByLabel('Creative brief').fill('A glass garden.');
+  await studio.getByRole('radio', { name: /Automatically save/ }).check();
+  await studio.getByRole('checkbox', { name: /I agree to send/ }).check();
+  const before = await page.evaluate((key) => localStorage.getItem(key), workspaceKey);
+  const sent = page.waitForRequest(
+    (request) => request.url().endsWith('/api/assistant') && request.method() === 'POST',
+  );
+  await studio.getByRole('button', { name: 'Generate entries' }).click();
+  await sent;
+  await page.evaluate((key) => {
+    const original = Storage.prototype.setItem;
+    (window as typeof window & { originalSetItem?: typeof Storage.prototype.setItem }).originalSetItem =
+      original;
+    Storage.prototype.setItem = function (name, value) {
+      if (name === key) throw new DOMException('Full', 'QuotaExceededError');
+      return original.call(this, name, value);
+    };
+  }, workspaceKey);
+  await expect(studio.getByRole('alert')).toContainText('Could not save to browser storage');
+  expect(await page.evaluate((key) => localStorage.getItem(key), workspaceKey)).toBe(before);
+  const results = studio.getByRole('region', { name: 'AI entry suggestions' });
+  await expect(results.getByRole('checkbox', { name: /Add The Glass Garden/ })).toBeChecked();
+  await page.evaluate(() => {
+    Storage.prototype.setItem = (
+      window as typeof window & { originalSetItem: typeof Storage.prototype.setItem }
+    ).originalSetItem;
+  });
+  await results.getByRole('button', { name: 'Apply selected suggestions' }).click();
+  await expect(studio.getByRole('status').filter({ hasText: '1 new entry added as Draft' })).toBeVisible();
+  const after = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), workspaceKey);
+  expect(after.entries.some((entry: { title: string }) => entry.title === 'The Glass Garden')).toBe(true);
+});
+
+test('AI entry studio detects another stored archive before applying an automatic result', async ({
+  page,
+}) => {
+  await mockService(page, false, {
+    assistantDelayMs: 900,
+    assistantAnswer: aiEntries([{ title: 'Must not overwrite', type: 'Lore' }]),
+  });
+  await page.goto('/#assistant');
+  await signInFromLanding(page);
+  const studio = await openAiEntryStudio(page);
+  await studio.getByLabel('Creative brief').fill('A legend.');
+  await studio.getByRole('radio', { name: /Automatically save/ }).check();
+  await studio.getByRole('checkbox', { name: /I agree to send/ }).check();
+  const sent = page.waitForRequest(
+    (request) => request.url().endsWith('/api/assistant') && request.method() === 'POST',
+  );
+  await studio.getByRole('button', { name: 'Generate entries' }).click();
+  await sent;
+  await page.evaluate((key) => {
+    const archive = JSON.parse(localStorage.getItem(key)!);
+    archive.universe.name = 'A newer archive';
+    localStorage.setItem(key, JSON.stringify(archive));
+  }, workspaceKey);
+  await expect(studio.getByRole('alert')).toContainText('changed in another tab');
+  const after = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), workspaceKey);
+  expect(after.universe.name).toBe('A newer archive');
+  expect(after.entries.some((entry: { title: string }) => entry.title === 'Must not overwrite')).toBe(false);
+  await expect(studio.getByRole('region', { name: 'AI entry suggestions' })).toBeVisible();
 });
