@@ -739,6 +739,49 @@ test('sends only an explicitly selected excerpt with per-request consent, withou
   await expect(page.getByRole('checkbox', { name: /I agree to send/ })).not.toBeChecked();
 });
 
+test('compares only chosen entries with optional notes and renewed consent', async ({ page }) => {
+  const requests = await mockService(page);
+  await page.goto('/#assistant');
+  await signInFromLanding(page);
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('mythos-codex.workspace.v1')))
+    .not.toBeNull();
+  const before = await page.evaluate(() => localStorage.getItem('mythos-codex.workspace.v1'));
+  const review = page.getByRole('region', { name: 'Compare selected entries' });
+  await review.getByRole('button', { name: 'Set up comparison' }).click();
+  const picker = review.getByRole('group', { name: 'Select entries to compare' });
+  await picker.getByLabel(/Elowen Veyr/).check();
+  await picker.getByLabel(/The Astral Compass/).check();
+  const preview = review.getByRole('region', { name: 'Context text to be sent' });
+  await expect(preview).toContainText('Title: Elowen Veyr');
+  await expect(preview).toContainText('Title: The Astral Compass');
+  await expect(preview).not.toContainText('Once a scholar of the royal court');
+  await expect(preview).not.toContainText('Kael Ashborne');
+  await expect(preview).toContainText('guardian of');
+  const consent = review.getByRole('checkbox', { name: /I agree to send/ });
+  await expect(consent).toBeEnabled();
+  await consent.check();
+  await review.getByLabel(/Include up to the first 600/).check();
+  await expect(consent).not.toBeChecked();
+  await expect(preview).toContainText('Once a scholar of the royal court');
+  await expect(review.getByRole('button', { name: 'Ask the assistant' })).toBeDisabled();
+  await consent.check();
+  await review.getByRole('button', { name: 'Ask the assistant' }).click();
+  await expect(review.getByLabel('Assistant suggestion')).toContainText('reviewable suggestion');
+  const sent = requests.find((item) => item.path === '/api/assistant')?.body as {
+    context: string;
+    consent: boolean;
+  };
+  expect(sent.context).toContain('Title: Elowen Veyr');
+  expect(sent.context).toContain('Title: The Astral Compass');
+  expect(sent.context).not.toContain('Kael Ashborne');
+  expect(sent.consent).toBe(true);
+  expect(await page.evaluate(() => localStorage.getItem('mythos-codex.workspace.v1'))).toBe(before);
+  await page.setViewportSize({ width: 320, height: 800 });
+  await wcag(page);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
 test('defaults to Gemini and requires fresh consent when a different provider is chosen', async ({
   page,
 }) => {

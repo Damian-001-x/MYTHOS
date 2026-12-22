@@ -3,12 +3,13 @@ import type { Session } from '@supabase/supabase-js';
 import { Sparkles } from 'lucide-react';
 import { ContextualAssistant } from './ContextualAssistant';
 
-type PublicArea = 'welcome' | 'recovery' | 'shared';
+type PublicArea = 'welcome' | 'recovery' | 'shared' | 'public';
 
 const labels: Record<PublicArea, string> = {
   welcome: 'Welcome',
   recovery: 'Account recovery',
   shared: 'Shared archive',
+  public: 'Public catalog',
 };
 
 /** A general launcher only: it never reads forms, recovery links, or shared content. */
@@ -55,7 +56,7 @@ export function PublicAssistantSurface({
           areaLabel={labels[area]}
           cloud={{ session }}
           signInMessage={
-            area === 'shared'
+            area === 'shared' || area === 'public'
               ? 'Sign in to a confirmed MYTHOS account in another tab to use AI here.'
               : 'Sign in to a confirmed MYTHOS account to use AI assistance.'
           }

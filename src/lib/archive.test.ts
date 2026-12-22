@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
   addRelationship,
+  comparableWorkspace,
   createSampleWorkspace,
   makeMarkdown,
   restoreRevision,
@@ -88,6 +89,98 @@ describe('archive model', () => {
     expect(workspaceSchema.parse({ ...old, schemaVersion: 2 }).savedViews).toEqual([]);
     expect(workspaceSchema.safeParse({ ...old, schemaVersion: 3 }).success).toBe(false);
     expect(workspaceSchema.safeParse({ ...old, schemaVersion: 4 }).success).toBe(false);
+  });
+  it('only treats an explicit empty visual-view list as equivalent to v3 for comparison', () => {
+    const original = createSampleWorkspace();
+    const empty = workspaceSchema.parse({ ...original, schemaVersion: 4, visualViews: [] });
+    expect(comparableWorkspace(empty)).toEqual(original);
+    const view = {
+      id: 'timeline',
+      name: 'A view',
+      kind: 'timeline',
+      direction: 'Chronological',
+      era: '',
+      calendar: '',
+      tag: '',
+      relatedId: '',
+    };
+    const populated = workspaceSchema.parse({ ...original, schemaVersion: 4, visualViews: [view] });
+    expect(comparableWorkspace(populated).schemaVersion).toBe(4);
+    expect(workspaceSchema.safeParse({ ...original, schemaVersion: 3, visualViews: [view] }).success).toBe(
+      false,
+    );
+    expect(workspaceSchema.safeParse({ ...original, schemaVersion: 5, visualViews: [] }).success).toBe(false);
+    const brokenRelations = {
+      ...populated,
+      relationships: [{ id: 'bad', sourceId: 'missing', targetId: 'el-01', type: 'knows' }],
+    };
+    expect(workspaceSchema.safeParse(brokenRelations).success).toBe(false);
+  });
+  it('preserves independent custom type templates and only normalizes empty lists for comparison', () => {
+    const original = createSampleWorkspace();
+    const definition = { id: 'vehicle', name: 'Vehicle', icon: 'compass', fields: ['Crew', 'Range'] };
+    const view = {
+      id: 'timeline',
+      name: 'A view',
+      kind: 'timeline',
+      direction: 'Chronological',
+      era: '',
+      calendar: '',
+      tag: '',
+      relatedId: '',
+    };
+    const full = workspaceSchema.parse({
+      ...original,
+      schemaVersion: 5,
+      visualViews: [view],
+      customTypeDefinitions: [definition],
+    });
+    expect(full.schemaVersion).toBe(5);
+    if (full.schemaVersion !== 5) throw new Error('Expected a version-five archive');
+    expect(full.customTypeDefinitions).toEqual([definition]);
+    expect(comparableWorkspace(full)).toEqual(full);
+    const empty = workspaceSchema.parse({ ...full, visualViews: [], customTypeDefinitions: [] });
+    expect(comparableWorkspace(empty)).toEqual(original);
+    expect(empty).toMatchObject({ schemaVersion: 5, visualViews: [], customTypeDefinitions: [] });
+    const viewsOnly = workspaceSchema.parse({ ...full, customTypeDefinitions: [] });
+    expect(comparableWorkspace(viewsOnly)).toEqual(
+      workspaceSchema.parse({
+        ...original,
+        schemaVersion: 4,
+        visualViews: [view],
+      }),
+    );
+    expect(
+      workspaceSchema.safeParse({ ...original, schemaVersion: 3, customTypeDefinitions: [definition] })
+        .success,
+    ).toBe(false);
+    expect(
+      workspaceSchema.safeParse({
+        ...original,
+        schemaVersion: 4,
+        visualViews: [],
+        customTypeDefinitions: [definition],
+      }).success,
+    ).toBe(false);
+    expect(
+      workspaceSchema.safeParse({ ...full, customTypeDefinitions: [definition, definition] }).success,
+    ).toBe(false);
+    expect(
+      workspaceSchema.safeParse({
+        ...full,
+        customTypeDefinitions: [{ ...definition, fields: ['Crew\nRange'] }],
+      }).success,
+    ).toBe(false);
+    expect(
+      workspaceSchema.safeParse({
+        ...full,
+        customTypeDefinitions: [{ ...definition, fields: ['😀'.repeat(31)] }],
+      }).success,
+    ).toBe(false);
+    expect(
+      workspaceSchema.safeParse({ ...full, customTypeDefinitions: [{ ...definition, icon: 'future' }] })
+        .success,
+    ).toBe(false);
   });
   it('validates saved views in complete version-three backups', () => {
     const workspace = createSampleWorkspace();

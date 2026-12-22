@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createSampleWorkspace } from './archive';
 import {
   assistantCollectionExcerpt,
+  assistantConsistencyExcerpt,
   assistantContext,
   assistantEntryExcerpt,
   assistantGraphExcerpt,
@@ -89,6 +90,54 @@ describe('contextual assistant', () => {
     expect(
       assistantContext('Collections', { kind: 'collection', label: 'Collection', excerpt: result }).length,
     ).toBeLessThanOrEqual(6500);
+  });
+
+  it('builds an opt-in, bounded multi-entry review without unrelated notes, fields or connections', () => {
+    const workspace = createSampleWorkspace();
+    const selected = workspace.entries.slice(0, 4);
+    for (const [index, entry] of selected.entries()) {
+      entry.title = `Entry ${index} ${'T'.repeat(112)}`;
+      entry.summary = `${'S'.repeat(300)}SUMMARY_OMITTED`;
+      entry.body = `${'N'.repeat(600)}BODY_OMITTED`;
+      entry.fields = [{ label: 'PRIVATE_FIELD', value: 'PRIVATE_VALUE' }];
+      entry.aliases = ['PRIVATE_ALIAS'];
+      entry.image = 'PRIVATE_IMAGE';
+    }
+    workspace.entries[4].title = 'PRIVATE_UNSELECTED_TITLE';
+    const links = [
+      ...Array.from({ length: 12 }, (_, index) => ({
+        id: `l-${index}`,
+        sourceId: selected[0].id,
+        targetId: selected[1].id,
+        type: 'L'.repeat(60),
+      })),
+      {
+        id: 'outside',
+        sourceId: selected[0].id,
+        targetId: workspace.entries[4].id,
+        type: 'PRIVATE_OUTSIDE_LINK',
+      },
+    ];
+    const summariesOnly = assistantConsistencyExcerpt(selected, links, false);
+    expect(summariesOnly).toContain('Entry 1:');
+    expect(summariesOnly).toContain('4 additional selected connection(s) not included.');
+    for (const value of [
+      'BODY_OMITTED',
+      'PRIVATE_FIELD',
+      'PRIVATE_ALIAS',
+      'PRIVATE_IMAGE',
+      'PRIVATE_UNSELECTED_TITLE',
+      'PRIVATE_OUTSIDE_LINK',
+      'Notes:',
+    ])
+      expect(summariesOnly).not.toContain(value);
+    const withNotes = assistantConsistencyExcerpt(selected, links, true);
+    expect(withNotes).toContain('Notes (first 600 characters):');
+    expect(withNotes).not.toContain('BODY_OMITTED');
+    expect(withNotes).not.toContain('SUMMARY_OMITTED');
+    expect(withNotes.length).toBeLessThanOrEqual(6500);
+    selected[1].archivedAt = new Date().toISOString();
+    expect(assistantConsistencyExcerpt(selected, links, false)).not.toContain(selected[1].title);
   });
 
   it('indicates when no archive excerpt was chosen and handles an empty draft', () => {

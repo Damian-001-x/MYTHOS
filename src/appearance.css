@@ -459,6 +459,10 @@
   button:not(.button-gold):not(.landing-primary):not(.favorite-button) {
   color: var(--appearance-text);
 }
+/* Navigation includes links as well as buttons; both need the palette text color. */
+:root[data-custom-palette='true'] .nav-item {
+  color: var(--appearance-text);
+}
 :root[data-custom-palette='true'] :is(.button-gold, .landing-primary) {
   color: var(--appearance-on-accent);
   background: var(--appearance-accent);

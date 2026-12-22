@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { BookOpen } from 'lucide-react';
 import { displayType } from '../lib/archive';
 import { readShare, type SharedArchive as SharedArchiveData } from '../lib/sharing';
+import { readPublication } from '../lib/publications';
 import { MythosMark, Status, TypeIcon } from './Visuals';
 
 const MarkdownEngine = lazy(() => import('./MarkdownEngine'));
@@ -9,11 +10,13 @@ const MarkdownEngine = lazy(() => import('./MarkdownEngine'));
 export default function SharedArchive({
   token,
   assistantAction,
+  kind = 'share',
 }: {
   token: string;
   assistantAction?: ReactNode;
+  kind?: 'share' | 'public';
 }) {
-  const [archive, setArchive] = useState<SharedArchiveData | null>(null);
+  const [archive, setArchive] = useState<(SharedArchiveData & { description?: string }) | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
@@ -23,12 +26,17 @@ export default function SharedArchive({
     setArchive(null);
     setLoading(true);
     setError('');
-    void readShare(token)
+    void (kind === 'public' ? readPublication(token) : readShare(token))
       .then((result) => {
         if (!cancelled) setArchive(result);
       })
       .catch(() => {
-        if (!cancelled) setError('Could not load this shared archive. Check your connection and try again.');
+        if (!cancelled)
+          setError(
+            kind === 'public'
+              ? 'Could not load this public universe. Check your connection and try again.'
+              : 'Could not load this shared archive. Check your connection and try again.',
+          );
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -36,7 +44,7 @@ export default function SharedArchive({
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [token, kind]);
 
   const matching =
     archive?.entries.filter((entry) =>
@@ -63,19 +71,38 @@ export default function SharedArchive({
         ) : !archive ? (
           <div className="shared-empty">
             <BookOpen size={30} />
-            <h1>Link unavailable</h1>
-            <p>This link may have expired or been revoked. Ask the creator for a new one.</p>
+            <h1>{kind === 'public' ? 'Public page unavailable' : 'Link unavailable'}</h1>
+            <p>
+              {kind === 'public'
+                ? 'This page may have been unpublished.'
+                : 'This link may have expired or been revoked. Ask the creator for a new one.'}
+            </p>
+            {kind === 'public' && (
+              <a href="#discover" className="text-link">
+                Browse public universes
+              </a>
+            )}
           </div>
         ) : (
           <>
-            <p className="eyebrow">✦ &nbsp; A READ-ONLY SNAPSHOT</p>
+            {kind === 'public' && (
+              <a href="#discover" className="text-link public-back">
+                ← Browse public universes
+              </a>
+            )}
+            <p className="eyebrow">
+              ✦ &nbsp; {kind === 'public' ? 'A PUBLIC READ-ONLY SNAPSHOT' : 'A READ-ONLY SNAPSHOT'}
+            </p>
             <h1>{archive.name}</h1>
+            {kind === 'public' && archive.description && (
+              <p className="shared-intro">{archive.description}</p>
+            )}
             <p className="shared-intro">
               A selection from this universe, shared by its creator. This is a snapshot and may not reflect
               later changes.
             </p>
             <label className="field shared-search">
-              <span>Search shared entries</span>
+              <span>{kind === 'public' ? 'Search published entries' : 'Search shared entries'}</span>
               <input
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
@@ -151,7 +178,11 @@ export default function SharedArchive({
                   </div>
                 </article>
               ))}
-              {!matching.length && <p className="empty-inline">No shared entries match your search.</p>}
+              {!matching.length && (
+                <p className="empty-inline">
+                  No {kind === 'public' ? 'published' : 'shared'} entries match your search.
+                </p>
+              )}
             </div>
           </>
         )}

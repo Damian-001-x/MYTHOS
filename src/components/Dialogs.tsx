@@ -7,6 +7,7 @@ import {
   BookOpen,
   Check,
   Clock3,
+  CloudUpload,
   EyeOff,
   Heading2,
   Heart,
@@ -39,10 +40,14 @@ import {
   readImageDataUrl,
 } from '../lib/images';
 import { assistantEntryExcerpt } from '../lib/assistant-context';
+import { saveCloudDraft } from '../lib/cloud-drafts';
+import type { CloudArchive } from '../hooks/useCloudArchive';
 import { moveCollectionEntry } from '../lib/collection-order';
+import { globalSearchSorts, sortGlobalSearchResults, type GlobalSearchSort } from '../lib/global-search-sort';
 import { detailTemplateGroups, suggestDetails } from '../lib/detail-templates';
 import {
   draftKey,
+  draftSchema,
   readDraft,
   removeDraft,
   writeDraft,
@@ -61,6 +66,7 @@ import {
   snapshotEntry,
   snapshotSchema,
   type Collection,
+  type CustomTypeDefinition,
   type Entry,
   type EntrySnapshot,
   type EntryType,
@@ -108,31 +114,40 @@ const emptySnapshot = (type: EntryType): EntrySnapshot => ({
 export function EntryEditor({
   entry,
   entries,
+  customTypeDefinitions,
   draft,
   recovered,
   defaultType,
   draftScope,
+  cloud,
   onClose,
   onSave,
 }: {
   entry?: Entry;
   entries: Entry[];
+  customTypeDefinitions: CustomTypeDefinition[];
   draft?: Pick<EntrySnapshot, 'title' | 'body'>;
   recovered?: RecoverableDraft;
   defaultType: EntryType;
   draftScope: string;
+  cloud: Pick<CloudArchive, 'session' | 'busy'>;
   onClose: () => void;
   onSave: (entry: EntrySnapshot, cleanup?: DraftCleanup[]) => string | null;
 }) {
-  const [editorState, setEditorState] = useState<{ form: EntrySnapshot; detailMessage: string }>(() => ({
+  const [editorState, setEditorState] = useState<{
+    form: EntrySnapshot;
+    detailMessage: string;
+    templateMessage: string;
+  }>(() => ({
     form: entry
       ? snapshotEntry(entry)
       : recovered
         ? recovered.value.form
         : { ...emptySnapshot(defaultType), ...draft },
     detailMessage: '',
+    templateMessage: '',
   }));
-  const { form, detailMessage } = editorState;
+  const { form, detailMessage, templateMessage } = editorState;
   const [tags, setTags] = useState(recovered?.value.tags ?? form.tags.join(', '));
   const [aliases, setAliases] = useState(recovered?.value.aliases ?? form.aliases.join(', '));
   const [linkTarget, setLinkTarget] = useState('');
@@ -140,6 +155,25 @@ export function EntryEditor({
   const [error, setError] = useState('');
   const [imageLoading, setImageLoading] = useState(false);
   const [imageNotice, setImageNotice] = useState('');
+  const [cloudDraftBusy, setCloudDraftBusy] = useState(false);
+  const [cloudDraftMessage, setCloudDraftMessage] = useState<{ text: string; error: boolean } | null>(null);
+  const cloudUser = cloud.session?.user.id ?? '';
+  const cloudUserRef = useRef(cloudUser);
+  const cloudDraftGeneration = useRef(0);
+  const cloudDraftMounted = useRef(false);
+  cloudUserRef.current = cloudUser;
+  useEffect(() => {
+    cloudDraftMounted.current = true;
+    return () => {
+      cloudDraftMounted.current = false;
+      cloudDraftGeneration.current += 1;
+    };
+  }, []);
+  useEffect(() => {
+    cloudDraftGeneration.current += 1;
+    setCloudDraftBusy(false);
+    setCloudDraftMessage(null);
+  }, [cloudUser, draftScope]);
   const imageTask = useRef(0);
   useEffect(
     () => () => {
@@ -149,14 +183,17 @@ export function EntryEditor({
   );
   const entryId = entry?.id ?? null;
   const customTypesId = useId();
+  const [selectedCustomTemplate, setSelectedCustomTemplate] = useState('');
   const reusableCustomTypes = useMemo(() => {
     const names = new Map<string, string>();
+    for (const definition of customTypeDefinitions)
+      names.set(definition.name.toLocaleLowerCase(), definition.name);
     for (const item of entries) {
       const name = item.type === 'Custom' && !item.archivedAt ? item.customType.trim() : '';
       if (name && !names.has(name.toLocaleLowerCase())) names.set(name.toLocaleLowerCase(), name);
     }
     return [...names.values()].sort((a, b) => a.localeCompare(b));
-  }, [entries]);
+  }, [entries, customTypeDefinitions]);
   const reusableCustomFields = useMemo(() => {
     if (form.type !== 'Custom' || !form.customType.trim()) return [];
     const seen = new Set(form.fields.map((field) => field.label.trim().toLocaleLowerCase()));
@@ -183,14 +220,14 @@ export function EntryEditor({
   const key = draftKey(draftScope, entryId);
   const [candidate, setCandidate] = useState(() => {
     const found = readDraft(draftScope, entryId);
-    return found && recovered?.cleanup.key === found.key && recovered.cleanup.raw === found.raw
+    return found && recovered?.cleanup?.key === found.key && recovered.cleanup.raw === found.raw
       ? null
       : found;
   });
-  const [retireRecovered, setRetireRecovered] = useState(!!recovered);
+  const [retireRecovered, setRetireRecovered] = useState(!!recovered?.cleanup);
   const [candidateError, setCandidateError] = useState('');
   const lastDraft = useRef<string | null>(
-    candidate?.raw ?? (recovered?.cleanup.key === key ? recovered.cleanup.raw : null),
+    candidate?.raw ?? (recovered?.cleanup?.key === key ? recovered.cleanup.raw : null),
   );
   const [draftStatus, setDraftStatus] = useState<'idle' | 'waiting' | 'saved' | 'conflict' | 'unavailable'>(
     'idle',
@@ -228,8 +265,42 @@ export function EntryEditor({
         };
       }
       return {
+        ...current,
         form: { ...current.form, fields: result.fields },
         detailMessage: `Added ${result.count} ${result.count === 1 ? 'detail' : 'details'}. Existing values were kept.`,
+      };
+    });
+  }
+
+  function applyCustomTemplate() {
+    const template = customTypeDefinitions.find((item) => item.id === selectedCustomTemplate);
+    if (!template) return;
+    if (
+      form.customType.trim() &&
+      form.customType.trim() !== template.name &&
+      !window.confirm(
+        `Change this entry’s custom type to “${template.name}”? Existing details and values will be kept.`,
+      )
+    )
+      return;
+    setEditorState((current) => {
+      const result = suggestDetails(current.form.fields, template.fields);
+      if (result.status === 'limit')
+        return {
+          ...current,
+          templateMessage: `This template needs ${result.needed} open detail slots, but only ${result.available} remain. Nothing was changed.`,
+        };
+      return {
+        ...current,
+        form: {
+          ...current.form,
+          customType: template.name,
+          fields: result.status === 'added' ? result.fields : current.form.fields,
+        },
+        templateMessage:
+          result.status === 'added'
+            ? `Applied ${template.name} and added ${result.count} ${result.count === 1 ? 'detail' : 'details'}. Existing values were kept.`
+            : `Applied ${template.name}; existing details and values were kept.`,
       };
     });
   }
@@ -254,6 +325,57 @@ export function EntryEditor({
     }
     if (updateStatus) setDraftStatus(result.status);
     return undefined;
+  }
+
+  async function copyEditorDraftToCloud() {
+    if (!cloudUser || cloudDraftBusy || cloud.busy || imageLoading || candidate) return;
+    const parsed = draftSchema.safeParse({
+      version: 1,
+      scope: draftScope,
+      entryId,
+      baseUpdatedAt: entry?.updatedAt ?? null,
+      form,
+      tags,
+      aliases,
+      savedAt: new Date().toISOString(),
+    });
+    if (!parsed.success) {
+      setCloudDraftMessage({
+        error: true,
+        text: 'Check the draft field lengths before making a cloud recovery copy.',
+      });
+      return;
+    }
+    if (
+      !window.confirm(
+        `Copy the current editor draft to the private cloud account ${cloud.session?.user.email || cloudUser}? Its full notes, details and cover will be stored until you delete this separate recovery copy. Later edits will not update it automatically.`,
+      )
+    )
+      return;
+    if (!cloudDraftMounted.current || cloudUserRef.current !== cloudUser) return;
+    const request = cloudDraftGeneration.current;
+    const isCurrent = () =>
+      cloudDraftMounted.current &&
+      cloudUserRef.current === cloudUser &&
+      cloudDraftGeneration.current === request;
+    setCloudDraftBusy(true);
+    setCloudDraftMessage(null);
+    try {
+      await saveCloudDraft(cloudUser, parsed.data);
+      if (isCurrent())
+        setCloudDraftMessage({
+          error: false,
+          text: 'Cloud recovery copy saved. Later edits are not included; manage copies in Settings.',
+        });
+    } catch (reason) {
+      if (isCurrent())
+        setCloudDraftMessage({
+          error: true,
+          text: reason instanceof Error ? reason.message : 'Could not save the cloud recovery copy.',
+        });
+    } finally {
+      if (isCurrent()) setCloudDraftBusy(false);
+    }
   }
 
   const flushRef = useRef<() => void>(() => {});
@@ -343,7 +465,7 @@ export function EntryEditor({
     // draft only after the corresponding entry reaches durable browser storage.
     const cleanup = persistDraft(true);
     const cleanups = [
-      ...(retireRecovered && recovered ? [recovered.cleanup] : []),
+      ...(retireRecovered && recovered?.cleanup ? [recovered.cleanup] : []),
       ...(cleanup ? [cleanup] : []),
     ];
     const saveError = onSave(parsed.data, cleanups);
@@ -509,7 +631,7 @@ export function EntryEditor({
                   setImageLoading(false);
                   setImageNotice('');
                   setError('');
-                  setEditorState({ form: saved.form, detailMessage: '' });
+                  setEditorState({ form: saved.form, detailMessage: '', templateMessage: '' });
                   setTags(saved.tags);
                   setAliases(saved.aliases);
                   setRetireRecovered(false);
@@ -607,23 +729,60 @@ export function EntryEditor({
             </select>
           </label>
           {form.type === 'Custom' && (
-            <label className="field field-wide">
-              <span>
-                Custom type name <small>optional</small>
-              </span>
-              <input
-                maxLength={60}
-                list={customTypesId}
-                value={form.customType}
-                onChange={(e) => update('customType', e.target.value)}
-                placeholder="e.g. Deity, vehicle, or bloodline"
-              />
-              <datalist id={customTypesId}>
-                {reusableCustomTypes.map((name) => (
-                  <option key={name} value={name} />
-                ))}
-              </datalist>
-            </label>
+            <>
+              <label className="field field-wide">
+                <span>
+                  Custom type name <small>optional</small>
+                </span>
+                <input
+                  maxLength={60}
+                  list={customTypesId}
+                  value={form.customType}
+                  onChange={(e) => update('customType', e.target.value)}
+                  placeholder="e.g. Deity, vehicle, or bloodline"
+                />
+                <datalist id={customTypesId}>
+                  {reusableCustomTypes.map((name) => (
+                    <option key={name} value={name} />
+                  ))}
+                </datalist>
+              </label>
+              {customTypeDefinitions.length > 0 && (
+                <div className="field field-wide custom-type-apply">
+                  <label className="field">
+                    <span>Custom type template</span>
+                    <select
+                      value={selectedCustomTemplate}
+                      onChange={(event) => {
+                        setSelectedCustomTemplate(event.target.value);
+                        setEditorState((current) => ({ ...current, templateMessage: '' }));
+                      }}
+                    >
+                      <option value="">Choose a template</option>
+                      {customTypeDefinitions.map((item) => (
+                        <option value={item.id} key={item.id}>
+                          {item.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    className="button button-subtle"
+                    disabled={!selectedCustomTemplate}
+                    onClick={applyCustomTemplate}
+                  >
+                    Apply template
+                  </button>
+                  <small>
+                    Copies the type name and missing blank details; existing values are never replaced.
+                  </small>
+                  <p className="detail-template-status" role="status">
+                    {templateMessage}
+                  </p>
+                </div>
+              )}
+            </>
           )}
           <label className="field field-wide">
             <span>
@@ -1054,6 +1213,30 @@ export function EntryEditor({
                   : 'Could not save the draft to this browser. Keep the editor open and copy your text before leaving.'}
           </p>
         )}
+        {cloudUser && (
+          <div className="editor-cloud-draft">
+            <button
+              type="button"
+              className="button button-subtle"
+              disabled={cloudDraftBusy || cloud.busy || imageLoading}
+              onClick={() => void copyEditorDraftToCloud()}
+            >
+              <CloudUpload size={15} />{' '}
+              {cloudDraftBusy ? 'Copying recovery draft…' : 'Copy editor draft to cloud'}
+            </button>
+            <p className="cloud-note">
+              Optional recovery copy of the current form, not automatic sync or an archive save.
+            </p>
+            {cloudDraftMessage && (
+              <p
+                className={cloudDraftMessage.error ? 'form-error' : 'cloud-note'}
+                role={cloudDraftMessage.error ? 'alert' : 'status'}
+              >
+                {cloudDraftMessage.text}
+              </p>
+            )}
+          </div>
+        )}
         {error && (
           <p role="alert" className="form-error">
             {error}
@@ -1088,14 +1271,17 @@ export function SearchDialog({
   onOpenEntry: (id: string) => void;
 }) {
   const [query, setQuery] = useState('');
+  const [sort, setSort] = useState<GlobalSearchSort>('Recently updated');
   const searchInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     // The native dialog opens after React mounts its children. Focus once it is visible.
     const frame = window.requestAnimationFrame(() => searchInput.current?.focus());
     return () => window.cancelAnimationFrame(frame);
   }, []);
-  const matches = searchEntries(workspace.entries, workspace.relationships, query).sort((a, b) =>
-    b.updatedAt.localeCompare(a.updatedAt),
+  const matches = sortGlobalSearchResults(
+    searchEntries(workspace.entries, workspace.relationships, query),
+    query,
+    sort,
   );
   const results = matches.slice(0, 12);
   const closeSearch = () => {
@@ -1149,10 +1335,28 @@ export function SearchDialog({
             </div>
           </section>
         )}
+        <div className="global-search-sort">
+          <label className="field">
+            <span>Sort search results</span>
+            <select value={sort} onChange={(event) => setSort(event.target.value as GlobalSearchSort)}>
+              {globalSearchSorts.map((option) => (
+                <option key={option}>{option}</option>
+              ))}
+            </select>
+          </label>
+          {sort === 'Relevance' && (
+            <p>
+              Title and alias matches rank first, followed by tags, summaries and details. Ties use recent
+              edits.
+            </p>
+          )}
+        </div>
         <p className="result-label" role="status">
           {query.trim()
             ? `${matches.length} ${matches.length === 1 ? 'RESULT' : 'RESULTS'}${matches.length > 12 ? ' · SHOWING FIRST 12' : ''}`
-            : 'RECENTLY UPDATED'}
+            : sort === 'Recently updated' || sort === 'Relevance'
+              ? 'RECENTLY UPDATED'
+              : `ALL ENTRIES${matches.length > 12 ? ' · SHOWING FIRST 12' : ''}`}
         </p>
         <div className="search-results">
           {results.map((entry) => (

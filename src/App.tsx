@@ -9,6 +9,7 @@ import {
   Clock3,
   Crown,
   Gem,
+  Globe2,
   LayoutDashboard,
   Link2,
   Menu,
@@ -60,6 +61,7 @@ import { applyAiEntryBatch, type AiEntryApplication, type AiEntryApplyResult } f
 import { makeEntriesCsv, makeStaticHtml } from './lib/exports';
 import { isLocationParentType, LOCATION_PARENT_TYPE, validateLocationParent } from './lib/locations';
 import { editRelationship } from './lib/relationship-edit';
+import { moveCollection } from './lib/collection-order';
 import {
   applyMarkdownImport,
   readMarkdownDocument,
@@ -72,20 +74,26 @@ import {
   createBlankWorkspace,
   createId,
   createSampleWorkspace,
+  customTypeDefinitionSchema,
+  customTypeDefinitionsOf,
   makeMarkdown,
   restoreRevision,
   savedViewSchema,
   snapshotEntry,
   STORAGE_KEY,
   updateEntry,
+  visualViewSchema,
+  visualViewsOf,
   workspaceLimits,
   workspaceSchema,
   type Collection,
+  type CustomTypeDefinition,
   type Entry,
   type EntrySnapshot,
   type EntryType,
   type Relationship,
   type SavedView,
+  type VisualView,
   type Workspace,
 } from './lib/archive';
 
@@ -326,6 +334,19 @@ function Sidebar({
                     )}
                   </button>
                 ))}
+                {group.label === 'WORKSPACE' && (
+                  <a
+                    className="nav-item public-nav-link"
+                    href="#discover"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Explore public universes (opens a new tab)"
+                    onClick={onClose}
+                  >
+                    <Globe2 size={17} strokeWidth={1.5} />
+                    <span>Explore public</span>
+                  </a>
+                )}
                 {adminAllowed && group.label === 'WORKSPACE' && (
                   <button
                     className={`nav-item ${page === 'admin' ? 'active' : ''}`}
@@ -400,6 +421,9 @@ export default function App() {
     collection?: Collection;
     scope: string;
   } | null>(null);
+  const [collectionDestination, setCollectionDestination] = useState<{ id: string; scope: string } | null>(
+    null,
+  );
   const [universeEditor, setUniverseEditor] = useState(false);
   const [pendingImport, setPendingImport] = useState<Workspace | null>(null);
   const [contextualAssistant, setContextualAssistant] = useState<{
@@ -445,6 +469,9 @@ export default function App() {
     setContextualAssistant(null);
     setEntryStudio(null);
   }, [searchScope]);
+  // A featured-collection destination is a one-shot, in-memory navigation
+  // intent. Never reuse it on a later visit or after a scope change.
+  useEffect(() => setCollectionDestination(null), [page, searchScope]);
 
   const notify = useCallback((message: string) => {
     setToast(message);
@@ -810,6 +837,139 @@ export default function App() {
       savedViews: current.savedViews.filter((item) => item.id !== id),
     }));
     notify('Saved view deleted.');
+    return true;
+  }
+
+  function saveVisualView(view: VisualView): string | null {
+    if (cloud.busy) return 'Wait for the current cloud operation before saving a view.';
+    if (!view.name.trim()) return 'Give this saved view a name.';
+    const parsed = visualViewSchema.safeParse(view);
+    if (!parsed.success) return 'Check the view name, filters and diagram settings before saving.';
+    const clean = parsed.data;
+    const views = visualViewsOf(workspace);
+    const exists = views.some((item) => item.id === clean.id);
+    if (!exists && views.length >= workspaceLimits.visualViews)
+      return `This archive has reached its ${workspaceLimits.visualViews}-visual-view limit.`;
+    if (
+      views.some(
+        (item) =>
+          item.id !== clean.id &&
+          item.kind === clean.kind &&
+          item.name.toLocaleLowerCase() === clean.name.toLocaleLowerCase(),
+      )
+    )
+      return 'A view with that name already exists on this page.';
+    const nextViews = [...views.filter((item) => item.id !== clean.id), clean];
+    const nodeSelections = nextViews.reduce(
+      (count, item) =>
+        item.kind === 'graph'
+          ? count + item.pinnedIds.length + item.expandedIds.length + item.hiddenIds.length
+          : count,
+      0,
+    );
+    if (nodeSelections > workspaceLimits.visualViewNodeSelections)
+      return 'Saved diagram views contain too many node selections. Remove some hidden or retained nodes first.';
+    setWorkspace((current) => {
+      const existing = visualViewsOf(current);
+      const visualViews = exists
+        ? existing.map((item) => (item.id === clean.id ? clean : item))
+        : [...existing, clean];
+      return current.schemaVersion === 5
+        ? { ...current, visualViews }
+        : { ...current, schemaVersion: 4, visualViews };
+    });
+    notify(exists ? 'Saved view updated.' : 'View saved.');
+    return null;
+  }
+
+  function deleteVisualView(id: string): boolean {
+    if (cloud.busy) {
+      notify('Wait for the current cloud operation before deleting a view.');
+      return false;
+    }
+    const view = visualViewsOf(workspace).find((item) => item.id === id);
+    if (!view || !window.confirm(`Delete the saved view “${view.name}”? Your entries will be kept.`))
+      return false;
+    setWorkspace((current) => {
+      if (current.schemaVersion === 3) return current;
+      // Keep an explicit v4 empty list after the final deletion. A cloud save
+      // must distinguish an intentional clear from an older client's v3 write.
+      return { ...current, visualViews: current.visualViews.filter((item) => item.id !== id) };
+    });
+    notify('Saved view deleted.');
+    return true;
+  }
+
+  function saveCustomTypeDefinition(
+    definition: CustomTypeDefinition,
+    original: CustomTypeDefinition | null,
+  ): string | null {
+    if (cloud.busy) return 'Wait for the current cloud operation before saving a template.';
+    const parsed = customTypeDefinitionSchema.safeParse(definition);
+    if (!parsed.success) return 'Check the template name, icon and field names.';
+    const clean = parsed.data;
+    const definitions = customTypeDefinitionsOf(workspace);
+    const currentDefinition = definitions.find((item) => item.id === clean.id);
+    if (
+      (original && JSON.stringify(currentDefinition) !== JSON.stringify(original)) ||
+      (!original && currentDefinition)
+    )
+      return 'This template changed while editing. Close and reopen it before saving.';
+    const exists = !!currentDefinition;
+    if (!exists && definitions.length >= workspaceLimits.customTypeDefinitions)
+      return `This archive has reached its ${workspaceLimits.customTypeDefinitions}-template limit.`;
+    if (
+      definitions.some(
+        (item) => item.id !== clean.id && item.name.toLocaleLowerCase() === clean.name.toLocaleLowerCase(),
+      )
+    )
+      return 'A custom type template with that name already exists.';
+    setWorkspace((current) => {
+      const items = customTypeDefinitionsOf(current);
+      const customTypeDefinitions = exists
+        ? items.map((item) => (item.id === clean.id ? clean : item))
+        : [...items, clean];
+      return { ...current, schemaVersion: 5, visualViews: visualViewsOf(current), customTypeDefinitions };
+    });
+    notify(exists ? 'Custom type template updated.' : 'Custom type template saved.');
+    return null;
+  }
+
+  function deleteCustomTypeDefinition(id: string): boolean {
+    if (cloud.busy) {
+      notify('Wait for the current cloud operation before deleting a template.');
+      return false;
+    }
+    const definition = customTypeDefinitionsOf(workspace).find((item) => item.id === id);
+    if (
+      !definition ||
+      !window.confirm(
+        `Delete the “${definition.name}” template? Existing entries and their details will not change.`,
+      )
+    )
+      return false;
+    setWorkspace((current) =>
+      current.schemaVersion === 5
+        ? {
+            ...current,
+            customTypeDefinitions: current.customTypeDefinitions.filter((item) => item.id !== id),
+          }
+        : current,
+    );
+    notify('Custom type template deleted.');
+    return true;
+  }
+
+  function reorderCollection(id: string, direction: -1 | 1): boolean {
+    if (cloud.busy) {
+      notify('Wait for the current cloud operation to finish before arranging collections.');
+      return false;
+    }
+    if (moveCollection(workspace.collections, id, direction) === workspace.collections) return false;
+    setWorkspace((current) => {
+      const collections = moveCollection(current.collections, id, direction);
+      return collections === current.collections ? current : { ...current, collections };
+    });
     return true;
   }
 
@@ -1189,19 +1349,43 @@ export default function App() {
         <main className="page-content" id="main-content" tabIndex={-1}>
           <div className="page-transition" key={page}>
             {page === 'overview' ? (
-              <Overview {...shared} />
+              <Overview
+                {...shared}
+                onOpenCollection={(id) => {
+                  setCollectionDestination({ id, scope: searchScope });
+                  navigate('collections');
+                }}
+              />
             ) : page === 'collections' ? (
               <CollectionsPage
+                key={searchScope}
                 {...shared}
+                initialCollectionId={
+                  collectionDestination?.scope === searchScope ? collectionDestination.id : null
+                }
+                cloudBusy={cloud.busy}
                 onCreateCollection={() => openCollectionEditor()}
                 onEditCollection={openCollectionEditor}
+                onMoveCollection={reorderCollection}
               />
             ) : page === 'timeline' ? (
-              <TimelinePage {...shared} />
+              <TimelinePage
+                key={searchScope}
+                {...shared}
+                onSaveVisualView={saveVisualView}
+                onDeleteVisualView={deleteVisualView}
+              />
             ) : page === 'relationships' ? (
-              <RelationshipsPage key={searchScope} {...shared} onConnect={(id) => setConnectId(id)} />
+              <RelationshipsPage
+                key={searchScope}
+                {...shared}
+                onConnect={(id) => setConnectId(id)}
+                onSaveVisualView={saveVisualView}
+                onDeleteVisualView={deleteVisualView}
+              />
             ) : page === 'assistant' ? (
               <AssistantPage
+                key={searchScope}
                 workspace={workspace}
                 cloud={cloud}
                 onOpen={openEntry}
@@ -1226,10 +1410,12 @@ export default function App() {
                 onRestore={archiveEntry}
                 onRecoverDraft={(recovered) => setEditor({ type: recovered.value.form.type, recovered })}
                 onStartFresh={startFresh}
+                onSaveCustomType={saveCustomTypeDefinition}
+                onDeleteCustomType={deleteCustomTypeDefinition}
               />
             ) : (
               <ArchivePage
-                key={page}
+                key={`${page}:${searchScope}`}
                 {...shared}
                 page={page}
                 onAddLocationParent={addLocationParent}
@@ -1310,10 +1496,12 @@ export default function App() {
         <EntryEditor
           entry={editor.entry}
           entries={workspace.entries}
+          customTypeDefinitions={customTypeDefinitionsOf(workspace)}
           draft={editor.draft}
           recovered={editor.recovered}
           defaultType={editor.type}
           draftScope={draftScope}
+          cloud={cloud}
           onClose={() => setEditor(null)}
           onSave={saveEntry}
         />

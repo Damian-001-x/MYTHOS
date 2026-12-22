@@ -122,6 +122,29 @@ test('combines advanced search conditions and preserves the query in a saved vie
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+test('saves new collection and favorite search conditions without changing archive format', async ({
+  page,
+}) => {
+  const query = '? collection:"The Founding Legends" favorite:true summary:keeper';
+  await page.getByLabel('Search All entries').fill(query);
+  await expect(page.locator('.entry-card-main')).toHaveCount(1);
+  await expect(page.getByRole('heading', { name: 'Elowen Veyr' })).toBeVisible();
+  const views = page.getByRole('region', { name: 'Saved views' });
+  await views.getByRole('button', { name: 'Save current view' }).click();
+  await views.getByRole('textbox', { name: 'Name for saved view' }).fill('Favorite founding keeper');
+  await views.getByRole('button', { name: 'Save view', exact: true }).click();
+  await page.reload();
+  await page
+    .getByRole('combobox', { name: 'Saved view for this page' })
+    .selectOption({ label: 'Favorite founding keeper' });
+  await expect(page.getByLabel('Search All entries')).toHaveValue(query);
+  await expect(page.locator('.entry-card-main')).toHaveCount(1);
+  await expect(page.getByRole('heading', { name: 'Elowen Veyr' })).toBeVisible();
+  expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).schemaVersion, archiveKey)).toBe(
+    3,
+  );
+});
+
 test('upgrades a schema-two archive and retains a saved tag even after it disappears', async ({ page }) => {
   await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), archiveKey)).not.toBeNull();
   await page.evaluate((key) => {
@@ -249,7 +272,7 @@ test('filters UTC creation and edit dates and restores the conditions from a sav
   await page.reload();
   const query = '? created:>=2024-02-29 created:<=2024-03-01 updated:<2024-03-02';
   await page.getByText('Advanced search tips').click();
-  await expect(page.getByText(/UTC calendar days/)).toBeVisible();
+  await expect(page.getByText(/Filter creation or edit dates using UTC calendar days/)).toBeVisible();
   await page.getByLabel('Search All entries').fill(query);
   await expect(page.locator('.entry-card-main')).toHaveCount(1);
   await expect(page.getByRole('heading', { name: 'Elowen Veyr' })).toBeVisible();

@@ -189,3 +189,69 @@ test('supports keyboard reordering on a narrow light-palette screen', async ({ p
     results.violations.map(({ id, nodes }) => ({ id, targets: nodes.map((node) => node.target) })),
   ).toEqual([]);
 });
+
+test('arranges collection cards without changing entries or members and keeps the order in backups', async ({
+  page,
+}) => {
+  await openLocalArchive(page);
+  const before = await archive(page);
+  await page.getByRole('button', { name: 'Collections', exact: true }).click();
+  const arrangement = page.locator('.collection-list-order');
+  await arrangement.locator('summary').click();
+  const list = arrangement.getByLabel('Collection order');
+  await list.selectOption('col-03');
+  await arrangement.getByRole('button', { name: 'Move collection earlier' }).click();
+  await arrangement.getByRole('button', { name: 'Move collection earlier' }).click();
+  await expect(arrangement.getByRole('status')).toHaveText('Places of Power moved to position 1 of 3.');
+  await expect(arrangement.getByRole('button', { name: 'Move collection earlier' })).toBeDisabled();
+  await expect(arrangement.getByRole('button', { name: 'Move collection later' })).toBeFocused();
+  await expect
+    .poll(async () => (await archive(page)).collections.map((item: { id: string }) => item.id))
+    .toEqual(['col-03', 'col-01', 'col-02']);
+  const after = await archive(page);
+  expect(after.schemaVersion).toBe(before.schemaVersion);
+  expect(after.entries).toEqual(before.entries);
+  expect(after.relationships).toEqual(before.relationships);
+  for (const item of before.collections)
+    expect(after.collections.find((next: { id: string }) => next.id === item.id)).toEqual(item);
+  await expect(page.locator('.collection-card').first()).toContainText('Places of Power');
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export JSON backup' }).click();
+  const backup = JSON.parse(await readFile((await (await download).path())!, 'utf8'));
+  expect(backup.collections.map((item: { id: string }) => item.id)).toEqual(['col-03', 'col-01', 'col-02']);
+  await page.reload();
+  expect((await archive(page)).collections.map((item: { id: string }) => item.id)).toEqual([
+    'col-03',
+    'col-01',
+    'col-02',
+  ]);
+  await expect(page.locator('.collection-card').first()).toContainText('Places of Power');
+});
+
+test('collection-card ordering is keyboard accessible on a narrow light-palette screen', async ({ page }) => {
+  await openLocalArchive(page, '/#settings');
+  await page.getByRole('button', { name: /Parchment/ }).click();
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.evaluate(() => {
+    window.location.hash = 'collections';
+  });
+  const arrangement = page.locator('.collection-list-order');
+  await arrangement.locator('summary').focus();
+  await page.keyboard.press('Enter');
+  const list = arrangement.getByLabel('Collection order');
+  await list.focus();
+  await page.keyboard.press('End');
+  await expect(list).toHaveValue('col-03');
+  await page.keyboard.press('Tab');
+  await expect(arrangement.getByRole('button', { name: 'Move collection earlier' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(arrangement.getByRole('status')).toHaveText('Places of Power moved to position 2 of 3.');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  const results = await new AxeBuilder({ page })
+    .include('.collection-list-order')
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(
+    results.violations.map(({ id, nodes }) => ({ id, targets: nodes.map((node) => node.target) })),
+  ).toEqual([]);
+});

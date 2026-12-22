@@ -41,6 +41,9 @@ export const workspaceLimits = {
   collections: 1000,
   revisions: 40,
   savedViews: 100,
+  visualViews: 100,
+  visualViewNodeSelections: 10_000,
+  customTypeDefinitions: 100,
 } as const;
 
 const safeImageSchema = z
@@ -121,76 +124,221 @@ export const savedViewSchema = z
     message: 'Type filters are only available on All entries.',
   });
 
-const workspaceV3Schema = z
-  .object({
-    schemaVersion: z.literal(3),
-    universe: z.object({
-      name: z.string().trim().min(1).max(120),
-      description: z.string().max(500),
-      isSample: z.boolean(),
-    }),
-    entries: z.array(entrySchema).max(workspaceLimits.entries),
-    relationships: z.array(relationshipSchema).max(workspaceLimits.relationships),
-    collections: z.array(collectionSchema).max(workspaceLimits.collections),
-    savedViews: z.array(savedViewSchema).max(workspaceLimits.savedViews),
+// HTML input limits and the SQL validator use JavaScript UTF-16 code units.
+// Zod's Unicode-aware max check alone can accept more code units than that.
+const visualText = (max: number) =>
+  z
+    .string()
+    .max(max)
+    .refine((value) => value.length <= max);
+const visualId = z
+  .string()
+  .min(1)
+  .max(200)
+  .refine((value) => value.length <= 200);
+const visualName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(80)
+  .refine((value) => value.length <= 80);
+
+const timelineViewSchema = z.strictObject({
+  id: visualId,
+  name: visualName,
+  kind: z.literal('timeline'),
+  direction: z.enum(['Chronological', 'Reverse chronological']),
+  era: visualText(120),
+  calendar: visualText(120),
+  tag: visualText(40),
+  relatedId: visualText(200),
+});
+
+const graphViewSchema = z
+  .strictObject({
+    id: visualId,
+    name: visualName,
+    kind: z.literal('graph'),
+    query: visualText(500),
+    relationshipType: visualText(60),
+    focusId: visualText(200),
+    pinnedIds: z.array(visualId).max(11),
+    expandedIds: z.array(visualId).max(11),
+    hiddenIds: z.array(visualId).max(workspaceLimits.entries),
+    zoom: z.number().finite().min(0.75).max(2.5),
+    panX: z.number().finite().min(-1_000_000_000).max(1_000_000_000),
+    panY: z.number().finite().min(-1_000_000_000).max(1_000_000_000),
   })
+  .superRefine((view, context) => {
+    const allIds = [...view.pinnedIds, ...view.expandedIds, ...view.hiddenIds];
+    if (
+      view.pinnedIds.length + view.expandedIds.length > 11 ||
+      new Set(allIds).size !== allIds.length ||
+      (!!view.focusId && view.hiddenIds.includes(view.focusId))
+    ) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Diagram node selections must be distinct and fit the diagram.',
+      });
+    }
+  });
+
+export const visualViewSchema = z.discriminatedUnion('kind', [timelineViewSchema, graphViewSchema]);
+
+export const customTypeIcons = ['star', 'book', 'compass', 'shield', 'flame', 'gem'] as const;
+// Template fields are edited one per line, so reject embedded line breaks
+// rather than silently splitting a restored label when it is edited later.
+const customLabel = z
+  .string()
+  .trim()
+  .min(1)
+  .max(60)
+  .refine((value) => value.length <= 60 && !/[\r\n]/.test(value));
+export const customTypeDefinitionSchema = z
+  .strictObject({
+    id: visualId,
+    name: customLabel,
+    icon: z.enum(customTypeIcons),
+    fields: z.array(customLabel).max(DETAIL_FIELD_LIMIT),
+  })
+  .superRefine((definition, context) => {
+    if (new Set(definition.fields).size !== definition.fields.length)
+      context.addIssue({ code: z.ZodIssueCode.custom, message: 'Template field names must be distinct.' });
+  });
+
+const workspaceShape = {
+  universe: z.object({
+    name: z.string().trim().min(1).max(120),
+    description: z.string().max(500),
+    isSample: z.boolean(),
+  }),
+  entries: z.array(entrySchema).max(workspaceLimits.entries),
+  relationships: z.array(relationshipSchema).max(workspaceLimits.relationships),
+  collections: z.array(collectionSchema).max(workspaceLimits.collections),
+  savedViews: z.array(savedViewSchema).max(workspaceLimits.savedViews),
+};
+const workspaceFieldsSchema = z.object(workspaceShape);
+function validateWorkspace(data: z.infer<typeof workspaceFieldsSchema>, context: z.RefinementCtx) {
+  const ids = new Set(data.entries.map((entry) => entry.id));
+  if (ids.size !== data.entries.length) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Entry IDs must be unique.' });
+  }
+  const relationshipIds = new Set<string>();
+  const relationshipKeys = new Set<string>();
+  for (const relationship of data.relationships) {
+    const key = `${relationship.sourceId}\0${relationship.type.toLowerCase()}\0${relationship.targetId}`;
+    if (
+      relationshipIds.has(relationship.id) ||
+      relationshipKeys.has(key) ||
+      relationship.sourceId === relationship.targetId ||
+      !ids.has(relationship.sourceId) ||
+      !ids.has(relationship.targetId)
+    ) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Relationships must be unique and reference two existing entries.',
+      });
+      break;
+    }
+    relationshipIds.add(relationship.id);
+    relationshipKeys.add(key);
+  }
+  const collectionIds = new Set<string>();
+  for (const collection of data.collections) {
+    if (
+      collectionIds.has(collection.id) ||
+      collection.entryIds.some((id) => !ids.has(id)) ||
+      new Set(collection.entryIds).size !== collection.entryIds.length
+    ) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Collections must be unique and reference existing entries.',
+      });
+      break;
+    }
+    collectionIds.add(collection.id);
+  }
+  const viewIds = new Set(data.savedViews.map((view) => view.id));
+  if (viewIds.size !== data.savedViews.length) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Saved view IDs must be unique.' });
+  }
+}
+
+const workspaceV3Schema = z
+  .object({ schemaVersion: z.literal(3), ...workspaceShape })
+  .superRefine(validateWorkspace);
+function validateVisualWorkspace(
+  data: { visualViews: z.infer<typeof visualViewSchema>[] },
+  context: z.RefinementCtx,
+) {
+  if (new Set(data.visualViews.map((view) => view.id)).size !== data.visualViews.length) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Visual view IDs must be unique.' });
+  }
+  const nodeSelections = data.visualViews.reduce(
+    (count, view) =>
+      view.kind === 'graph'
+        ? count + view.pinnedIds.length + view.expandedIds.length + view.hiddenIds.length
+        : count,
+    0,
+  );
+  if (nodeSelections > workspaceLimits.visualViewNodeSelections) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Visual views contain too many diagram node selections.',
+    });
+  }
+}
+
+// Distinct schema versions prevent older clients from silently discarding fields.
+const workspaceV4Schema = z
+  .object({
+    schemaVersion: z.literal(4),
+    ...workspaceShape,
+    visualViews: z.array(visualViewSchema).max(workspaceLimits.visualViews),
+  })
+  .superRefine(validateWorkspace)
+  .superRefine(validateVisualWorkspace);
+const workspaceV5Schema = z
+  .object({
+    schemaVersion: z.literal(5),
+    ...workspaceShape,
+    visualViews: z.array(visualViewSchema).max(workspaceLimits.visualViews),
+    customTypeDefinitions: z.array(customTypeDefinitionSchema).max(workspaceLimits.customTypeDefinitions),
+  })
+  .superRefine(validateWorkspace)
+  .superRefine(validateVisualWorkspace)
   .superRefine((data, context) => {
-    const ids = new Set(data.entries.map((entry) => entry.id));
-    if (ids.size !== data.entries.length) {
-      context.addIssue({ code: z.ZodIssueCode.custom, message: 'Entry IDs must be unique.' });
-    }
-    const relationshipIds = new Set<string>();
-    const relationshipKeys = new Set<string>();
-    for (const relationship of data.relationships) {
-      const key = `${relationship.sourceId}\0${relationship.type.toLowerCase()}\0${relationship.targetId}`;
-      if (
-        relationshipIds.has(relationship.id) ||
-        relationshipKeys.has(key) ||
-        relationship.sourceId === relationship.targetId ||
-        !ids.has(relationship.sourceId) ||
-        !ids.has(relationship.targetId)
-      ) {
-        context.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'Relationships must be unique and reference two existing entries.',
-        });
-        break;
-      }
-      relationshipIds.add(relationship.id);
-      relationshipKeys.add(key);
-    }
-    const collectionIds = new Set<string>();
-    for (const collection of data.collections) {
-      if (
-        collectionIds.has(collection.id) ||
-        collection.entryIds.some((id) => !ids.has(id)) ||
-        new Set(collection.entryIds).size !== collection.entryIds.length
-      ) {
-        context.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'Collections must be unique and reference existing entries.',
-        });
-        break;
-      }
-      collectionIds.add(collection.id);
-    }
-    const viewIds = new Set(data.savedViews.map((view) => view.id));
-    if (viewIds.size !== data.savedViews.length) {
-      context.addIssue({ code: z.ZodIssueCode.custom, message: 'Saved view IDs must be unique.' });
-    }
+    if (new Set(data.customTypeDefinitions.map((item) => item.id)).size !== data.customTypeDefinitions.length)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Custom type definition IDs must be unique.',
+      });
   });
 
 // Upgrade older archives on read. Version 3 makes clients predating saved views
 // reject new backups rather than silently dropping the views on their next save.
-export const workspaceSchema = z.preprocess((value) => {
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const archive = value as Record<string, unknown>;
-    if (archive.schemaVersion === 1 || archive.schemaVersion === 2) {
-      return { ...archive, schemaVersion: 3, savedViews: 'savedViews' in archive ? archive.savedViews : [] };
+export const workspaceSchema = z.preprocess(
+  (value) => {
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const archive = value as Record<string, unknown>;
+      // Do not silently strip newer-only data from a mislabeled legacy document.
+      if (
+        ([1, 2, 3].includes(archive.schemaVersion as number) && 'visualViews' in archive) ||
+        ([1, 2, 3, 4].includes(archive.schemaVersion as number) && 'customTypeDefinitions' in archive)
+      )
+        return { ...archive, schemaVersion: null };
+      if (archive.schemaVersion === 1 || archive.schemaVersion === 2) {
+        return {
+          ...archive,
+          schemaVersion: 3,
+          savedViews: 'savedViews' in archive ? archive.savedViews : [],
+        };
+      }
     }
-  }
-  return value;
-}, workspaceV3Schema);
+    return value;
+  },
+  z.union([workspaceV3Schema, workspaceV4Schema, workspaceV5Schema]),
+);
 
 export type EntryType = (typeof entryTypes)[number];
 export type CanonStatus = (typeof canonStatuses)[number];
@@ -199,8 +347,34 @@ export type Entry = z.infer<typeof entrySchema>;
 export type Relationship = z.infer<typeof relationshipSchema>;
 export type Collection = z.infer<typeof collectionSchema>;
 export type SavedView = z.infer<typeof savedViewSchema>;
+export type TimelineView = z.infer<typeof timelineViewSchema>;
+export type GraphView = z.infer<typeof graphViewSchema>;
+export type VisualView = z.infer<typeof visualViewSchema>;
+export type CustomTypeDefinition = z.infer<typeof customTypeDefinitionSchema>;
 export type ArchivePageId = (typeof archivePages)[number];
 export type Workspace = z.infer<typeof workspaceSchema>;
+
+export function visualViewsOf(workspace: Workspace): VisualView[] {
+  return workspace.schemaVersion === 3 ? [] : workspace.visualViews;
+}
+export function customTypeDefinitionsOf(workspace: Workspace): CustomTypeDefinition[] {
+  return workspace.schemaVersion === 5 ? workspace.customTypeDefinitions : [];
+}
+
+/** For equality checks only: empty newer lists are semantically equivalent to
+ * an older shape. Never use this to prepare a cloud write: explicit empty lists
+ * distinguish intentional removal from an old client's incomplete document. */
+export function comparableWorkspace(workspace: Workspace): Workspace {
+  if (workspace.schemaVersion === 5 && !workspace.customTypeDefinitions.length) {
+    const { customTypeDefinitions: _empty, ...base } = workspace;
+    return comparableWorkspace({ ...base, schemaVersion: 4 });
+  }
+  if (workspace.schemaVersion === 4 && !workspace.visualViews.length) {
+    const { visualViews: _empty, ...base } = workspace;
+    return { ...base, schemaVersion: 3 };
+  }
+  return workspace;
+}
 
 export const typeLabels: Record<EntryType, string> = {
   Character: 'Characters',

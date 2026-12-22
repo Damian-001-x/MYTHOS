@@ -1,13 +1,13 @@
 import { z } from 'zod';
 import { snapshotSchema, type EntrySnapshot } from './archive';
 
-// Drafts are browser-only, separate from the saved archive and cloud. The form
-// is allowed to be incomplete; it is fully validated again before committing.
+// Local drafts are separate from the saved archive. Optional cloud recovery
+// copies are explicit and separate; incomplete forms are validated before saving an entry.
 const draftFormSchema = snapshotSchema.extend({
   title: z.string().max(120),
   fields: z.array(z.object({ label: z.string().max(60), value: z.string().max(2000) })).max(30),
 });
-const draftSchema = z.object({
+export const draftSchema = z.object({
   version: z.literal(1),
   scope: z.string().min(1).max(100),
   entryId: z.string().max(200).nullable(),
@@ -20,7 +20,8 @@ const draftSchema = z.object({
 export type EditorDraft = z.infer<typeof draftSchema>;
 export type DraftCleanup = { key: string; raw: string };
 export type StoredDraft = { key: string; raw: string; value: EditorDraft | null };
-export type RecoverableDraft = { value: EditorDraft; cleanup: DraftCleanup };
+// Cloud copies do not have a local storage key and remain in the cloud until explicitly deleted.
+export type RecoverableDraft = { value: EditorDraft; cleanup?: DraftCleanup };
 export const DRAFT_EVENT = 'mythos:drafts-changed';
 
 export function draftKey(scope: string, entryId: string | null): string {

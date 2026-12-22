@@ -12,7 +12,12 @@ import {
   type MarkdownImportResult,
 } from '../lib/markdown-import';
 
-type Preview = { base: Workspace; items: MarkdownImportItem[]; issues: MarkdownImportIssue[] };
+type Preview = {
+  base: Workspace;
+  items: MarkdownImportItem[];
+  issues: MarkdownImportIssue[];
+  zip?: { skippedReadme: boolean };
+};
 type Report = {
   imported: number;
   skipped: number;
@@ -37,10 +42,11 @@ export function MarkdownBatchImport({
   ) => MarkdownImportResult;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const zipInputRef = useRef<HTMLInputElement>(null);
   const active = useRef(false);
   const readNumber = useRef(0);
   const id = useId();
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'files' | 'zip' | null>(null);
   const [message, setMessage] = useState('');
   const [preview, setPreview] = useState<Preview | null>(null);
   const [policy, setPolicy] = useState<MarkdownDuplicatePolicy>('skip');
@@ -79,11 +85,11 @@ export function MarkdownBatchImport({
     }
     const sequence = ++readNumber.current;
     const base = workspace;
-    setBusy(true);
+    setBusy('files');
     const results = await Promise.all(files.map((file) => readMarkdownDocument(file)));
     if (!active.current || sequence !== readNumber.current) return;
     if (document.querySelector('dialog[open]')) {
-      setBusy(false);
+      setBusy(null);
       setMessage('Another dialog opened while reading. Close it and select the Markdown files again.');
       return;
     }
@@ -104,7 +110,52 @@ export function MarkdownBatchImport({
     setPolicy('skip');
     setDirty(false);
     setPreview({ base, items, issues });
-    setBusy(false);
+    setBusy(null);
+  }
+
+  async function chooseZip(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!file) return;
+    setMessage('');
+    const sequence = ++readNumber.current;
+    const base = workspace;
+    setBusy('zip');
+    try {
+      const { readMarkdownZip } = await import('../lib/zip-import');
+      const result = await readMarkdownZip(file);
+      if (!active.current || sequence !== readNumber.current) return;
+      if (document.querySelector('dialog[open]')) {
+        setMessage('Another dialog opened while reading. Close it and select the ZIP again.');
+        return;
+      }
+      if (!result.ok) {
+        setMessage(result.message);
+        return;
+      }
+      const items: MarkdownImportItem[] = [];
+      const issues: MarkdownImportIssue[] = [];
+      result.files.forEach(({ path, result: item }, index) => {
+        if (item.ok)
+          items.push({
+            index,
+            fileName: path,
+            ...item.document,
+            type: 'Lore',
+            customType: '',
+            selected: true,
+          });
+        else issues.push({ index, fileName: path, message: item.message });
+      });
+      setPolicy('skip');
+      setDirty(false);
+      setPreview({ base, items, issues, zip: { skippedReadme: result.skippedReadme } });
+    } catch {
+      if (active.current && sequence === readNumber.current)
+        setMessage('Could not read this ZIP. No entries were imported.');
+    } finally {
+      if (active.current && sequence === readNumber.current) setBusy(null);
+    }
   }
 
   function closePreview() {
@@ -177,10 +228,10 @@ export function MarkdownBatchImport({
       <button
         className="button button-subtle"
         type="button"
-        disabled={busy}
+        disabled={!!busy}
         onClick={() => inputRef.current?.click()}
       >
-        <Upload size={15} /> {busy ? 'Reading Markdown files…' : 'Import multiple Markdown files'}
+        <Upload size={15} /> {busy === 'files' ? 'Reading Markdown files…' : 'Import multiple Markdown files'}
       </button>
       <input
         ref={inputRef}
@@ -190,8 +241,26 @@ export function MarkdownBatchImport({
         accept="text/markdown,.md,.markdown"
         aria-label="Choose multiple Markdown files"
         multiple
-        disabled={busy}
+        disabled={!!busy}
         onChange={chooseFiles}
+      />
+      <button
+        className="button button-subtle"
+        type="button"
+        disabled={!!busy}
+        onClick={() => zipInputRef.current?.click()}
+      >
+        <Upload size={15} /> {busy === 'zip' ? 'Reading Markdown ZIP…' : 'Import Markdown ZIP'}
+      </button>
+      <input
+        ref={zipInputRef}
+        className="sr-only"
+        type="file"
+        tabIndex={-1}
+        accept="application/zip,.zip"
+        aria-label="Choose a Markdown ZIP"
+        disabled={!!busy}
+        onChange={chooseZip}
       />
       {message && !preview && (
         <p className="form-error markdown-import-feedback" role="alert">
@@ -208,6 +277,14 @@ export function MarkdownBatchImport({
               between files are not imported as assets or connections. A connected archive will queue these
               entries for cloud sync. Export JSON first if you need a backup.
             </p>
+            {preview.zip && (
+              <p className="settings-description">
+                The ZIP is a source of Markdown files, not a restorable backup; non-Markdown files are
+                ignored.
+                {preview.zip.skippedReadme &&
+                  ' A top-level README was also skipped because the ZIP contains an entries folder.'}
+              </p>
+            )}
             <fieldset className="markdown-import-policy">
               <legend>Matching titles</legend>
               <p>

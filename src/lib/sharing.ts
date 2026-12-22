@@ -8,7 +8,7 @@ const shareInfoSchema = z.object({
   expires_at: z.string().nullable(),
   entry_count: z.number().int().min(1).max(100),
 });
-const sharedArchiveSchema = z.object({
+export const sharedArchiveSchema = z.object({
   name: z.string().min(1).max(120),
   entries: z
     .array(snapshotSchema.extend({ id: z.string().min(1).max(200) }))

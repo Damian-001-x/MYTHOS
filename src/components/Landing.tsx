@@ -380,6 +380,9 @@ export function Landing({ onGuest, assistantAction }: { onGuest: () => void; ass
               <button type="button" className="landing-guest" onClick={onGuest}>
                 Continue with a local archive <ArrowRight size={15} />
               </button>
+              <a className="landing-guest landing-discover" href="#discover">
+                Explore public universes <ArrowRight size={15} />
+              </a>
               <p className="auth-footnote">
                 Your local archive stays on this browser. Signing in never uploads it without your permission.
               </p>

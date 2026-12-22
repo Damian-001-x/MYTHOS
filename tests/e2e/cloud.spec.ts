@@ -145,12 +145,23 @@ async function mockCloud(page: Page) {
       }
       if (!remote || remote.ownerId !== actingUser.id)
         return json({ code: '42501', message: 'Universe not found or access denied' }, 403);
-      // The real RPC returns the legacy shape while no views exist, so older
-      // clients can still read those archives during a rolling upgrade.
-      const { savedViews, ...legacyWorkspace } = remote.workspace;
+      // The real RPC returns the oldest shape that can represent all stored data.
+      const workspace = remote.workspace;
+      if (workspace.schemaVersion === 5 && workspace.customTypeDefinitions.length) return json(remote);
+      const visualViews = workspace.schemaVersion === 3 ? [] : workspace.visualViews;
+      const { savedViews, ...remaining } = workspace;
+      const {
+        visualViews: _visualViews,
+        customTypeDefinitions: _definitions,
+        ...legacyWorkspace
+      } = remaining as typeof remaining & { visualViews?: unknown; customTypeDefinitions?: unknown };
       return json({
         ...remote,
-        workspace: savedViews.length ? remote.workspace : { ...legacyWorkspace, schemaVersion: 2 },
+        workspace: visualViews.length
+          ? { ...legacyWorkspace, schemaVersion: 4, savedViews, visualViews }
+          : savedViews.length
+            ? { ...legacyWorkspace, schemaVersion: 3, savedViews }
+            : { ...legacyWorkspace, schemaVersion: 2 },
       });
     }
     if (path === '/rest/v1/rpc/mythos_delete_universe') {
@@ -181,6 +192,21 @@ async function mockCloud(page: Page) {
       ) {
         return json({ code: '40001', message: 'VERSION_CONFLICT', details: null, hint: null }, 409);
       }
+      if (
+        body.p_id &&
+        remote?.workspace.schemaVersion === 5 &&
+        remote.workspace.customTypeDefinitions.length &&
+        body.p_workspace.schemaVersion !== 5
+      )
+        return json({ code: '22023', message: 'ARCHIVE_REQUIRES_NEWER_CLIENT' }, 400);
+      if (
+        body.p_id &&
+        remote &&
+        remote.workspace.schemaVersion !== 3 &&
+        remote.workspace.visualViews.length &&
+        body.p_workspace.schemaVersion === 3
+      )
+        return json({ code: '22023', message: 'ARCHIVE_REQUIRES_NEWER_CLIENT' }, 400);
       remote = {
         id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
         ownerId: actingUser.id,
@@ -729,6 +755,83 @@ test('syncs saved views, reconnects cleanly, and preserves both sides of a revis
     .toBe('Kael');
 });
 
+test('syncs timeline views and preserves local changes after a cloud conflict', async ({ page }) => {
+  const cloud = await mockCloud(page);
+  page.on('dialog', (dialog) => dialog.accept());
+  await openLocalArchive(page, '/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: /^Timeline/ }).click();
+  await page.getByRole('combobox', { name: 'Tag', exact: true }).selectOption('Order');
+  let views = page.getByRole('region', { name: 'Saved timeline views' });
+  await views.getByRole('button', { name: 'Save current timeline view' }).click();
+  await views.getByLabel('Name for saved timeline view').fill('Cloud timeline');
+  await views.getByRole('button', { name: 'Save view', exact: true }).click();
+  await expect.poll(() => cloud.remote?.revision).toBe(2);
+  expect(cloud.remote?.workspace).toMatchObject({
+    schemaVersion: 4,
+    visualViews: [{ name: 'Cloud timeline', tag: 'Order' }],
+  });
+
+  await page.reload();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Reconnect previous cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: /^Timeline/ }).click();
+  views = page.getByRole('region', { name: 'Saved timeline views' });
+  await views
+    .getByRole('combobox', { name: 'Saved timeline view' })
+    .selectOption({ label: 'Cloud timeline' });
+  await expect(page.getByRole('combobox', { name: 'Tag', exact: true })).toHaveValue('Order');
+  cloud.changeRemotely();
+  await page.getByRole('combobox', { name: 'Tag', exact: true }).selectOption('Third Age');
+  await views.getByRole('button', { name: 'Update view' }).click();
+  await expect(page.getByRole('alert')).toContainText('newer cloud version');
+  expect(cloud.remote?.workspace).toMatchObject({ visualViews: [{ name: 'Cloud timeline', tag: 'Order' }] });
+  await expect
+    .poll(() =>
+      page.evaluate(() => JSON.parse(localStorage.getItem('mythos-codex.workspace.v1')!).visualViews[0].tag),
+    )
+    .toBe('Third Age');
+});
+
+test('clears the last visual view on the cloud without an older-client write or a false reconnect conflict', async ({
+  page,
+}) => {
+  const cloud = await mockCloud(page);
+  const confirmations: string[] = [];
+  page.on('dialog', (dialog) => {
+    confirmations.push(dialog.message());
+    void dialog.accept();
+  });
+  await openLocalArchive(page, '/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: /^Timeline/ }).click();
+  const views = page.getByRole('region', { name: 'Saved timeline views' });
+  await views.getByRole('button', { name: 'Save current timeline view' }).click();
+  await views.getByLabel('Name for saved timeline view').fill('Temporary view');
+  await views.getByRole('button', { name: 'Save view', exact: true }).click();
+  await expect.poll(() => cloud.remote?.revision).toBe(2);
+  await views.getByRole('button', { name: 'Delete view' }).click();
+  await expect.poll(() => cloud.remote?.revision).toBe(3);
+  expect(cloud.remote?.workspace).toMatchObject({ schemaVersion: 4, visualViews: [] });
+  await page.reload();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  confirmations.length = 0;
+  await page.getByRole('button', { name: 'Reconnect previous cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  expect(confirmations).toEqual([]);
+  await page.waitForTimeout(1700);
+  expect(cloud.writes).toBe(3);
+});
+
 test('does not reconnect divergent local edits over a newer cloud version', async ({ page }) => {
   const cloud = await mockCloud(page);
   page.on('dialog', (dialog) => dialog.accept());
@@ -886,4 +989,212 @@ test('clears in-memory recent searches when the signed-in account changes', asyn
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByText(`Signed in as ${user.email}`)).toBeVisible();
   await expectNoRecents();
+});
+
+test('syncs custom templates and preserves an offline edit after a cloud conflict', async ({ page }) => {
+  const cloud = await mockCloud(page);
+  page.on('dialog', (dialog) => dialog.accept());
+  await openLocalArchive(page, '/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  const settings = page.getByRole('region', { name: 'Custom type templates' });
+  await settings.getByRole('button', { name: 'New custom type template' }).click();
+  let editor = page.getByRole('dialog', { name: 'New custom type template' });
+  await editor.getByLabel('Template name').fill('Cloud vessel');
+  await editor.getByLabel(/Suggested detail names/).fill('Crew\nRange');
+  await editor.getByRole('button', { name: 'Save template' }).click();
+  await expect.poll(() => cloud.remote?.revision).toBe(2);
+  expect(cloud.remote?.workspace).toMatchObject({
+    schemaVersion: 5,
+    customTypeDefinitions: [{ name: 'Cloud vessel', fields: ['Crew', 'Range'] }],
+  });
+
+  await page.reload();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Reconnect previous cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  cloud.changeRemotely();
+  await settings.getByRole('button', { name: 'Edit Cloud vessel template' }).click();
+  editor = page.getByRole('dialog', { name: 'Edit custom type template' });
+  await editor.getByLabel(/Suggested detail names/).fill('Crew\nRange\nCargo');
+  await editor.getByRole('button', { name: 'Save template' }).click();
+  await expect(page.getByRole('alert')).toContainText('newer cloud version');
+  expect(cloud.remote?.workspace).toMatchObject({ customTypeDefinitions: [{ fields: ['Crew', 'Range'] }] });
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => JSON.parse(localStorage.getItem('mythos-codex.workspace.v1')!).customTypeDefinitions[0].fields,
+      ),
+    )
+    .toEqual(['Crew', 'Range', 'Cargo']);
+});
+
+test('clears the last cloud template with v5 and reconnects without a false conflict', async ({ page }) => {
+  const cloud = await mockCloud(page);
+  const confirmations: string[] = [];
+  page.on('dialog', (dialog) => {
+    confirmations.push(dialog.message());
+    void dialog.accept();
+  });
+  await openLocalArchive(page, '/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  const settings = page.getByRole('region', { name: 'Custom type templates' });
+  await settings.getByRole('button', { name: 'New custom type template' }).click();
+  const editor = page.getByRole('dialog', { name: 'New custom type template' });
+  await editor.getByLabel('Template name').fill('Temporary type');
+  await editor.getByRole('button', { name: 'Save template' }).click();
+  await expect.poll(() => cloud.remote?.revision).toBe(2);
+  await settings.getByRole('button', { name: 'Delete Temporary type template' }).click();
+  await expect.poll(() => cloud.remote?.revision).toBe(3);
+  expect(cloud.remote?.workspace).toMatchObject({
+    schemaVersion: 5,
+    visualViews: [],
+    customTypeDefinitions: [],
+  });
+  await page.reload();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  confirmations.length = 0;
+  await page.getByRole('button', { name: 'Reconnect previous cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  expect(confirmations).toEqual([]);
+  await page.waitForTimeout(1700);
+  expect(cloud.writes).toBe(3);
+});
+
+test('syncs collection-card order and keeps local ordering after a cloud conflict', async ({ page }) => {
+  const cloud = await mockCloud(page);
+  page.on('dialog', (dialog) => dialog.accept());
+  await openLocalArchive(page, '/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  const original = structuredClone(cloud.remote!.workspace);
+  await page.getByRole('button', { name: 'Collections', exact: true }).click();
+  let arrangement = page.locator('.collection-list-order');
+  await arrangement.locator('summary').click();
+  await arrangement.getByLabel('Collection order').selectOption('col-03');
+  await arrangement.getByRole('button', { name: 'Move collection earlier' }).click();
+  await expect.poll(() => cloud.remote?.revision).toBe(2);
+  expect(cloud.remote?.workspace.collections.map((item) => item.id)).toEqual(['col-01', 'col-03', 'col-02']);
+  expect(cloud.remote?.workspace.entries).toEqual(original.entries);
+  expect(cloud.remote?.workspace.relationships).toEqual(original.relationships);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.reload();
+  await page.getByRole('button', { name: 'Reconnect previous cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Collections', exact: true }).click();
+  await expect(page.locator('.collection-card').nth(1)).toContainText('Places of Power');
+  await page.waitForTimeout(1700);
+  expect(cloud.writes).toBe(2);
+  cloud.changeRemotely();
+  arrangement = page.locator('.collection-list-order');
+  await arrangement.locator('summary').click();
+  await arrangement.getByLabel('Collection order').selectOption('col-03');
+  await arrangement.getByRole('button', { name: 'Move collection earlier' }).click();
+  await expect(page.getByRole('alert')).toContainText('newer cloud version');
+  expect(cloud.remote?.workspace.collections.map((item) => item.id)).toEqual(['col-01', 'col-03', 'col-02']);
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        JSON.parse(localStorage.getItem('mythos-codex.workspace.v1')!).collections.map(
+          (item: { id: string }) => item.id,
+        ),
+      ),
+    )
+    .toEqual(['col-03', 'col-01', 'col-02']);
+});
+
+test('clears archive filter and picker state when an account signs out in another tab', async ({ page }) => {
+  const cloud = await mockCloud(page);
+  page.on('dialog', (dialog) => dialog.accept());
+  await openLocalArchive(page, '/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'All Entries', exact: true }).click();
+  await page.getByLabel('Search All entries').fill('private account-only term');
+  await page.getByLabel('Filter by canon status').selectOption('Draft');
+  await page.getByText('Advanced search tips').click();
+  await page.getByLabel('UTC date').fill('2024-02-29');
+  await page.getByRole('button', { name: 'Save current view' }).click();
+  await page.getByLabel('Name for saved view').fill('unsaved private name');
+  const second = await page.context().newPage();
+  try {
+    await mockCloud(second);
+    second.on('dialog', (dialog) => dialog.accept());
+    await second.goto('/#settings');
+    await second.locator('.app-shell').waitFor({ state: 'visible' });
+    await expect(second.getByRole('button', { name: 'Sign out' })).toBeVisible();
+    await second.getByRole('button', { name: 'Sign out' }).click();
+    await expect(page.locator('.sidebar-profile')).toContainText('Local workspace');
+    await expect(page.getByLabel('Search All entries')).toHaveValue('');
+    await expect(page.getByLabel('Filter by canon status')).toHaveValue('All statuses');
+    await expect(page.getByLabel('Name for saved view')).toHaveCount(0);
+    await expect(page.locator('.advanced-search-help')).not.toHaveAttribute('open', '');
+    await page.getByText('Advanced search tips').click();
+    await expect(page.getByLabel('UTC date')).toHaveValue('');
+    expect(cloud.writes).toBe(1);
+  } finally {
+    await second.close();
+  }
+});
+
+test('discards an unsaved template on an external account change without changing the archive', async ({
+  page,
+}) => {
+  const cloud = await mockCloud(page);
+  page.on('dialog', (dialog) => dialog.accept());
+  await openLocalArchive(page, '/#settings');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill('a sufficiently long password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Save local archive as a new cloud universe' }).click();
+  await expect(page.getByText('Saved to cloud', { exact: true }).first()).toBeVisible();
+  const settings = page.getByRole('region', { name: 'Custom type templates' });
+  await settings.getByRole('button', { name: 'New custom type template' }).click();
+  let editor = page.getByRole('dialog', { name: 'New custom type template' });
+  await editor.getByLabel('Template name').fill('Vehicle');
+  await editor.getByLabel(/Suggested detail names/).fill('Crew');
+  await editor.getByRole('button', { name: 'Save template' }).click();
+  await expect.poll(() => cloud.remote?.revision).toBe(2);
+  const original = structuredClone(cloud.remote!.workspace);
+  await settings.getByRole('button', { name: 'Edit Vehicle template' }).click();
+  editor = page.getByRole('dialog', { name: 'Edit custom type template' });
+  await editor.getByLabel('Template name').fill('Private unsaved vehicle');
+  await editor.getByLabel(/Suggested detail names/).fill('Crew\nUnsaved cargo');
+  const second = await page.context().newPage();
+  try {
+    await mockCloud(second);
+    second.on('dialog', (dialog) => dialog.accept());
+    await second.goto('/#settings');
+    await second.locator('.app-shell').waitFor({ state: 'visible' });
+    await expect(second.getByRole('button', { name: 'Sign out' })).toBeVisible();
+    await second.getByRole('button', { name: 'Sign out' }).click();
+    await expect(page.locator('.sidebar-profile')).toContainText('Local workspace');
+    await expect(editor).toHaveCount(0);
+    await expect(settings.getByRole('status')).toContainText('Unsaved template edits were discarded');
+    await expect(settings.getByRole('button', { name: 'Edit Vehicle template' })).toBeVisible();
+    await expect(settings).not.toContainText('Private unsaved vehicle');
+    expect(cloud.writes).toBe(2);
+    expect(cloud.remote?.workspace).toEqual(original);
+    const local = await page.evaluate(() => JSON.parse(localStorage.getItem('mythos-codex.workspace.v1')!));
+    expect(local.customTypeDefinitions).toEqual([
+      { id: original.customTypeDefinitions[0].id, name: 'Vehicle', icon: 'star', fields: ['Crew'] },
+    ]);
+    await settings.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(settings.getByRole('status')).toHaveCount(0);
+  } finally {
+    await second.close();
+  }
 });

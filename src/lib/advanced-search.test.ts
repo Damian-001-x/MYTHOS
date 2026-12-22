@@ -101,6 +101,42 @@ describe('advanced archive search', () => {
     expect(workspace).toEqual(before);
   });
 
+  it('filters collections, favorites, summaries, notes, and fictional timeline metadata without modifying data', () => {
+    const workspace = createSampleWorkspace();
+    const first = workspace.entries[0];
+    const second = workspace.entries[1];
+    first.favorite = true;
+    first.summary = 'A crimson star';
+    first.body = 'The SECRET manuscript';
+    first.eventDate = '12 Frostfall';
+    first.eventEndDate = '16 Frostfall';
+    first.eventCalendar = 'The Northern Reckoning';
+    first.eventEra = 'Silver Age';
+    first.datePrecision = 'Range';
+    second.favorite = false;
+    workspace.collections = [
+      { id: 'a', name: 'First Cycle', description: '', entryIds: [first.id] },
+      { id: 'b', name: 'first cycle', description: '', entryIds: [second.id] },
+    ];
+    const before = structuredClone(workspace);
+    const find = (query: string) =>
+      searchArchiveQuery(
+        workspace.entries,
+        workspace.relationships,
+        query,
+        workspace.collections,
+      ).entries.map((entry) => entry.id);
+    expect(find('? collection:"FIRST cycle" favorite:true summary:crimson notes:secret')).toEqual([first.id]);
+    expect(find('? collection:"first cycle" favorite:false')).toContain(second.id);
+    expect(find('? has:collection -favorite:false')).toEqual([first.id]);
+    expect(find('? calendar:northern era:silver eventdate:"16 frostfall" precision:range')).toEqual([
+      first.id,
+    ]);
+    expect(find('? -has:collection')).not.toContain(first.id);
+    expect(find('? collection:missing')).toEqual([]);
+    expect(workspace).toEqual(before);
+  });
+
   it('reports malformed or unsupported conditions rather than silently broadening results', () => {
     const workspace = createSampleWorkspace();
     for (const query of [
@@ -111,6 +147,8 @@ describe('advanced archive search', () => {
       '? field:Name=',
       '? unknown:value',
       '? has:secret',
+      '? favorite:maybe',
+      '? precision:invented',
       '? title:"unclosed',
       '? created:2023-02-29',
       '? created:2024-13-01',

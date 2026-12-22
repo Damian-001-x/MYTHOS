@@ -9,7 +9,7 @@ import {
   saveCloudUniverse,
   type CloudUniverse,
 } from '../lib/cloud';
-import { STORAGE_KEY, workspaceSchema, type Workspace } from '../lib/archive';
+import { comparableWorkspace, STORAGE_KEY, workspaceSchema, type Workspace } from '../lib/archive';
 
 type RememberedLink = { id: string; userId: string; revision: number };
 type CloudLink = RememberedLink & { lastSynced: string };
@@ -299,8 +299,8 @@ export function useCloudArchive(
       }
       // Normalize both objects through the same schema to avoid property-order differences.
       const sameContent =
-        JSON.stringify(workspaceSchema.parse(JSON.parse(before))) ===
-        JSON.stringify(workspaceSchema.parse(result.workspace));
+        JSON.stringify(comparableWorkspace(workspaceSchema.parse(JSON.parse(before)))) ===
+        JSON.stringify(comparableWorkspace(workspaceSchema.parse(result.workspace)));
       if (!sameContent && result.revision !== remembered.revision) {
         throw new Error(
           'The cloud version changed since this browser last synced. Export your browser archive, then open the newer cloud universe or save this copy as a new universe.',

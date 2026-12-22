@@ -1,4 +1,4 @@
-import { searchEntries, type Entry, type Relationship } from './archive';
+import { searchEntries, type Collection, type Entry, type Relationship } from './archive';
 
 // Advanced queries are opt-in so ordinary search, including existing saved
 // views, keeps its literal substring behavior. A saved query remains plain text
@@ -6,10 +6,18 @@ import { searchEntries, type Entry, type Relationship } from './archive';
 type Field =
   | 'text'
   | 'title'
+  | 'summary'
+  | 'notes'
   | 'alias'
   | 'tag'
   | 'type'
   | 'status'
+  | 'collection'
+  | 'favorite'
+  | 'calendar'
+  | 'era'
+  | 'eventdate'
+  | 'precision'
   | 'field'
   | 'linked'
   | 'link'
@@ -29,10 +37,18 @@ type Parsed = { advanced: false } | { advanced: true; clauses: Clause[]; error: 
 const fields = new Set<Field>([
   'text',
   'title',
+  'summary',
+  'notes',
   'alias',
   'tag',
   'type',
   'status',
+  'collection',
+  'favorite',
+  'calendar',
+  'era',
+  'eventdate',
+  'precision',
   'field',
   'linked',
   'link',
@@ -40,7 +56,8 @@ const fields = new Set<Field>([
   'created',
   'updated',
 ]);
-const presence = new Set(['image', 'links', 'notes', 'details', 'aliases', 'revisions']);
+const presence = new Set(['image', 'links', 'notes', 'details', 'aliases', 'revisions', 'collection']);
+const precisions = new Set(['unspecified', 'exact', 'approximate', 'range', 'unknown']);
 const normalize = (value: string) => value.trim().toLocaleLowerCase();
 
 export function parseAdvancedSearch(query: string): Parsed {
@@ -88,7 +105,15 @@ export function parseAdvancedSearch(query: string): Parsed {
     if (!value || value.length > 200)
       return invalid('Each condition needs a value of at most 200 characters.');
     if (field === 'has' && !presence.has(value)) {
-      return invalid('Use has:image, has:links, has:notes, has:details, has:aliases, or has:revisions.');
+      return invalid(
+        'Use has:image, has:links, has:notes, has:details, has:aliases, has:revisions, or has:collection.',
+      );
+    }
+    if (field === 'favorite' && value !== 'true' && value !== 'false') {
+      return invalid('Use favorite:true or favorite:false.');
+    }
+    if (field === 'precision' && !precisions.has(value)) {
+      return invalid('Use precision:unspecified, exact, approximate, range, or unknown.');
     }
     if (field === 'field') {
       const separator = value.indexOf('=');
@@ -118,12 +143,28 @@ export function parseAdvancedSearch(query: string): Parsed {
   return { advanced: true, clauses, error: null };
 }
 
-export function searchArchiveQuery(entries: Entry[], relationships: Relationship[], query: string) {
+export function searchArchiveQuery(
+  entries: Entry[],
+  relationships: Relationship[],
+  query: string,
+  collections: Collection[] = [],
+) {
   const parsed = parseAdvancedSearch(query);
   if (!parsed.advanced) return { entries: searchEntries(entries, relationships, query), error: null };
   if (parsed.error) return { entries: [], error: parsed.error };
 
   const names = new Map(entries.map((entry) => [entry.id, entry.title]));
+  const collectionMembers = new Map<string, Set<string>>();
+  const anyCollection = new Set<string>();
+  for (const collection of collections) {
+    const key = normalize(collection.name);
+    const members = collectionMembers.get(key) ?? new Set<string>();
+    for (const id of collection.entryIds) {
+      members.add(id);
+      anyCollection.add(id);
+    }
+    collectionMembers.set(key, members);
+  }
   const links = new Map<string, { names: string[]; types: string[] }>();
   function addLink(id: string, name: string | undefined, type: string) {
     const list = links.get(id) ?? { names: [], types: [] };
@@ -142,6 +183,22 @@ export function searchArchiveQuery(entries: Entry[], relationships: Relationship
     switch (clause.field) {
       case 'title':
         return includes(entry.title, value);
+      case 'summary':
+        return includes(entry.summary, value);
+      case 'notes':
+        return includes(entry.body, value);
+      case 'collection':
+        return collectionMembers.get(value)?.has(entry.id) ?? false;
+      case 'favorite':
+        return entry.favorite === (value === 'true');
+      case 'calendar':
+        return includes(entry.eventCalendar, value);
+      case 'era':
+        return includes(entry.eventEra, value);
+      case 'eventdate':
+        return includes(entry.eventDate, value) || includes(entry.eventEndDate, value);
+      case 'precision':
+        return normalize(entry.datePrecision) === value;
       case 'alias':
         return entry.aliases.some((alias) => includes(alias, value));
       case 'tag':
@@ -193,6 +250,8 @@ export function searchArchiveQuery(entries: Entry[], relationships: Relationship
             return entry.aliases.length > 0;
           case 'revisions':
             return entry.revisions.length > 0;
+          case 'collection':
+            return anyCollection.has(entry.id);
           default:
             return false;
         }

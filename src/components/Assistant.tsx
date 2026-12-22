@@ -22,7 +22,11 @@ import {
   type AiProfileId,
 } from '../lib/assistant';
 import { displayType, type Workspace } from '../lib/archive';
-import { assistantEntryExcerpt, type AssistantPrompt } from '../lib/assistant-context';
+import {
+  assistantConsistencyExcerpt,
+  assistantEntryExcerpt,
+  type AssistantPrompt,
+} from '../lib/assistant-context';
 import { assistantInstruction } from '../lib/assistant-instruction';
 
 export type AssistantActivity = { busy: boolean; hasQuestion: boolean; hasAnswer: boolean };
@@ -418,6 +422,163 @@ export function AssistantRequest({
   );
 }
 
+function ConsistencyReview({ workspace, cloud }: { workspace: Workspace; cloud: CloudArchive }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [ids, setIds] = useState<string[]>([]);
+  const [includeNotes, setIncludeNotes] = useState(false);
+  const [activity, setActivity] = useState<AssistantActivity>({
+    busy: false,
+    hasQuestion: false,
+    hasAnswer: false,
+  });
+  const active = workspace.entries.filter((entry) => !entry.archivedAt);
+  const selected = active.filter((entry) => ids.includes(entry.id));
+  const visible = active
+    .filter((entry) =>
+      `${entry.title} ${displayType(entry)}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()),
+    )
+    .slice(0, 50);
+  const context =
+    selected.length >= 2 ? assistantConsistencyExcerpt(selected, workspace.relationships, includeNotes) : '';
+
+  useEffect(() => {
+    const activeIds = new Set(
+      workspace.entries.filter((entry) => !entry.archivedAt).map((entry) => entry.id),
+    );
+    setIds((current) => {
+      const next = current.filter((id) => activeIds.has(id));
+      return next.length === current.length ? current : next;
+    });
+  }, [workspace.entries]);
+
+  function close() {
+    if (
+      activity.busy &&
+      !window.confirm(
+        'A request is in progress. Closing hides its response but cannot recall content already sent. Close anyway?',
+      )
+    )
+      return;
+    if (
+      !activity.busy &&
+      (activity.hasQuestion || activity.hasAnswer) &&
+      !window.confirm(
+        'Close the comparison and discard its question and response? Your archive will not change.',
+      )
+    )
+      return;
+    setOpen(false);
+    setIds([]);
+    setQuery('');
+    setIncludeNotes(false);
+    setActivity({ busy: false, hasQuestion: false, hasAnswer: false });
+  }
+
+  return (
+    <section className="settings-card consistency-review" aria-labelledby="consistency-review-heading">
+      <h2 id="consistency-review-heading">Compare selected entries</h2>
+      <p className="settings-description">
+        Review two to four entries together for possible inconsistencies or open questions. The model only
+        sees the excerpts you select and may be wrong; suggestions never change your archive.
+      </p>
+      {!open ? (
+        <button
+          type="button"
+          className="button button-subtle"
+          disabled={cloud.busy}
+          onClick={() => setOpen(true)}
+        >
+          <Sparkles size={15} /> Set up comparison
+        </button>
+      ) : (
+        <>
+          <label className="field share-search">
+            <span>Find entries to compare</span>
+            <input
+              maxLength={120}
+              value={query}
+              disabled={activity.busy}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search names or types"
+            />
+          </label>
+          <div className="share-picker" role="group" aria-label="Select entries to compare">
+            {visible.map((entry) => (
+              <label key={entry.id} className="share-option">
+                <input
+                  type="checkbox"
+                  checked={ids.includes(entry.id)}
+                  disabled={activity.busy || (!ids.includes(entry.id) && selected.length >= 4)}
+                  onChange={(event) =>
+                    setIds((current) =>
+                      event.target.checked ? [...current, entry.id] : current.filter((id) => id !== entry.id),
+                    )
+                  }
+                />
+                <span>
+                  <strong>{entry.title}</strong>
+                  <small>
+                    {displayType(entry)} · {entry.status}
+                  </small>
+                </span>
+              </label>
+            ))}
+            {!visible.length && <p className="empty-inline">No matching active entries.</p>}
+          </div>
+          {active.length > 50 && (
+            <p className="cloud-note">Showing up to 50 matches. Search to find other entries.</p>
+          )}
+          <p className="cloud-note">{selected.length} of 4 entries selected. Choose at least 2.</p>
+          <label className="share-check">
+            <input
+              type="checkbox"
+              checked={includeNotes}
+              disabled={activity.busy}
+              onChange={(event) => setIncludeNotes(event.target.checked)}
+            />
+            Include up to the first 600 characters of each selected entry’s notes
+          </label>
+          <p className="assistant-note">
+            The preview includes selected titles, types, status, up to 300 characters of each summary, and up
+            to eight connections between selected entries. Notes are off by default. Even selected text can
+            mention other private information. Images, structured details, aliases and other entries are not
+            collected.
+          </p>
+          {selected.length >= 2 && (
+            <AssistantRequest
+              cloud={cloud}
+              context={context}
+              initialQuestion="Compare these selected excerpts for possible inconsistencies. Cite the entry numbers, distinguish uncertainty from established facts, and do not infer unseen material."
+              prompts={[
+                {
+                  label: 'Compare consistency',
+                  question:
+                    'Compare these selected excerpts for possible inconsistencies. Cite entry numbers and distinguish uncertainty from established facts.',
+                },
+                {
+                  label: 'Find open questions',
+                  question:
+                    'Identify useful open questions raised by the selected excerpts. Do not invent established facts.',
+                },
+                {
+                  label: 'Review connections',
+                  question:
+                    'Review only the connections shown between the selected entries. What questions or possible tensions merit human review?',
+                },
+              ]}
+              onActivityChange={setActivity}
+            />
+          )}
+          <button type="button" className="text-button consistency-close" onClick={close}>
+            Close comparison
+          </button>
+        </>
+      )}
+    </section>
+  );
+}
+
 export function AssistantPage({
   workspace,
   cloud,
@@ -505,6 +666,7 @@ export function AssistantPage({
           <Sparkles size={16} /> Create &amp; complete entries
         </button>
       </section>
+      <ConsistencyReview workspace={workspace} cloud={cloud} />
       <div className="assistant-layout">
         <section className="settings-card assistant-main" aria-labelledby="assistant-heading">
           <div className="settings-title">

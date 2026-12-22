@@ -65,6 +65,45 @@ export function assistantCollectionExcerpt(collection: Collection, members: Entr
   ].join('\n');
 }
 
+/** Build a bounded, explicit multi-entry review. Only links between the selected
+ * entries are included; notes are opt-in and can themselves mention anything. */
+export function assistantConsistencyExcerpt(
+  selected: Entry[],
+  relationships: Relationship[],
+  includeNotes: boolean,
+): string {
+  const entries = selected.filter((entry) => !entry.archivedAt).slice(0, 4);
+  const indices = new Map(entries.map((entry, index) => [entry.id, index + 1]));
+  const lines = entries.flatMap((entry, index) => [
+    `Entry ${index + 1}:`,
+    `Title: ${entry.title.slice(0, 120)}`,
+    `Type: ${displayType(entry).slice(0, 60)}`,
+    `Status: ${entry.status}`,
+    `Summary${entry.summary.length > 300 ? ' (first 300 characters)' : ''}: ${entry.summary.slice(0, 300) || '(none)'}`,
+    ...(includeNotes
+      ? [
+          `Notes${entry.body.length > 600 ? ' (first 600 characters)' : ''}:\n${entry.body.slice(0, 600) || '(none)'}`,
+        ]
+      : []),
+  ]);
+  const selectedLinks = relationships.filter(
+    (link) => indices.has(link.sourceId) && indices.has(link.targetId),
+  );
+  const shown = selectedLinks.slice(0, 8);
+  lines.push(
+    'Connections between selected entries (up to 8):',
+    ...(shown.length
+      ? shown.map(
+          (link) =>
+            `- Entry ${indices.get(link.sourceId)} → ${link.type.slice(0, 60)} → Entry ${indices.get(link.targetId)}`,
+        )
+      : ['(none included)']),
+  );
+  if (selectedLinks.length > shown.length)
+    lines.push(`${selectedLinks.length - shown.length} additional selected connection(s) not included.`);
+  return lines.join('\n');
+}
+
 /** The page label is a static app label, not a query, credential, or document scrape. */
 export function assistantContext(area: string, source?: AssistantSource): string {
   const prefix = `MYTHOS area: ${area}\n`;

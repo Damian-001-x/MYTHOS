@@ -182,7 +182,7 @@ describe('isolated cloud archive SQL', () => {
     ]);
   });
 
-  it('retains reordered collection members, including archived entries, through current and legacy saves', async () => {
+  it('retains collection and member ordering, including archived entries, through current and legacy saves', async () => {
     await actAs(owner);
     const document = structuredClone(archive);
     const archived = document.entries.find((entry) => entry.id === 'art-01');
@@ -191,6 +191,7 @@ describe('isolated cloud archive SQL', () => {
     const created = await save(null, null, document);
     const reordered = structuredClone(document);
     reordered.collections[0].entryIds = ['event-01', 'art-01', 'el-01'];
+    reordered.collections.reverse();
     const updated = await save(created.id, created.revision, reordered);
     await expect(save(created.id, created.revision, document)).rejects.toThrow(/VERSION_CONFLICT/);
     const read = await db.query<{ result: { workspace: typeof archive } }>(

@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
+  ArrowDown,
   ArrowDownToLine,
   ArrowLeft,
+  ArrowUp,
   ArrowRight,
   ArrowUpRight,
   BookOpen,
@@ -29,12 +31,18 @@ import { EntryCard, EntryImage, MythosMark, Status, TypeIcon } from './Visuals';
 import { EmptyState } from './Dialogs';
 import { CloudSettings } from './CloudSettings';
 import { ShareSettings } from './ShareSettings';
+import { PublicPublishing } from './PublicPublishing';
 import { DraftRecoverySettings } from './DraftRecoverySettings';
 import { AppearanceStudio } from './AppearanceStudio';
+import { CustomTypeSettings } from './CustomTypeSettings';
+import { DateSearchBuilder } from './DateSearchBuilder';
 import { LocationHierarchy } from './LocationHierarchy';
 import { SavedViews, type ViewSettings } from './SavedViews';
+import { VisualViews, type VisualViewSettings } from './VisualViews';
 import { MarkdownBatchImport } from './MarkdownBatchImport';
+import { PrintArchive } from './PrintArchive';
 import { AssistantPageAction } from './AssistantPageAction';
+import { makeStaticHtml } from '../lib/exports';
 import { assistantCollectionExcerpt, assistantGraphExcerpt } from '../lib/assistant-context';
 import { searchArchiveQuery } from '../lib/advanced-search';
 import type {
@@ -46,14 +54,19 @@ import { graphNodeLabel, graphNodeSymbol, makeGraphSvg } from '../lib/graph-imag
 import type { CloudArchive } from '../hooks/useCloudArchive';
 import type { RecoverableDraft } from '../lib/drafts';
 import {
+  customTypeDefinitionsOf,
   displayType,
   entryTypes,
   formatRelative,
+  visualViewsOf,
   type ArchivePageId,
   type Collection,
+  type CustomTypeDefinition,
   type Entry,
   type EntryType,
   type SavedView,
+  type TimelineView,
+  type VisualView,
   type Workspace,
   typeLabels,
   typeDescriptions,
@@ -95,13 +108,30 @@ interface SharedProps {
   onNavigate: (page: Page) => void;
   onExportCsv: (entries: Entry[]) => void;
 }
+interface VisualViewActions {
+  onSaveVisualView: (view: VisualView) => string | null;
+  onDeleteVisualView: (id: string) => boolean;
+}
 
-export function Overview({ workspace, onOpen, onFavorite, onCreate, onNavigate }: SharedProps) {
+export function Overview({
+  workspace,
+  onOpen,
+  onFavorite,
+  onCreate,
+  onNavigate,
+  onOpenCollection,
+}: SharedProps & { onOpenCollection: (id: string) => void }) {
   const active = workspace.entries.filter((entry) => !entry.archivedAt);
   const byRecentEdit = [...active].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const recent = byRecentEdit.slice(0, 3);
   const favoriteEntries = byRecentEdit.filter((entry) => entry.favorite);
   const draftEntries = byRecentEdit.filter((entry) => entry.status === 'Draft');
+  const reviewEntries = byRecentEdit.filter(
+    (entry) =>
+      entry.status === 'Provisional' ||
+      entry.status === 'Disputed' ||
+      (entry.type === 'Event' && entry.eventOrder === null),
+  );
   const newEntries = [...active].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const dashboardLists = [
     {
@@ -121,6 +151,20 @@ export function Overview({ workspace, onOpen, onFavorite, onCreate, onNavigate }
       detail: (entry: Entry) => `Updated · ${formatRelative(entry.updatedAt)}`,
     },
     {
+      key: 'review',
+      eyebrow: 'OPTIONAL FOLLOW-UPS',
+      title: 'Review suggestions',
+      entries: reviewEntries,
+      empty: 'No provisional or disputed entries or events without a timeline order.',
+      detail: (entry: Entry) =>
+        [
+          entry.status === 'Provisional' || entry.status === 'Disputed' ? entry.status : '',
+          entry.type === 'Event' && entry.eventOrder === null ? 'No timeline order' : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+    },
+    {
       key: 'created',
       eyebrow: 'NEW IN YOUR ARCHIVE',
       title: 'Recently created',
@@ -130,6 +174,14 @@ export function Overview({ workspace, onOpen, onFavorite, onCreate, onNavigate }
     },
   ];
   const activeIds = new Set(active.map((entry) => entry.id));
+  const activeById = new Map(active.map((entry) => [entry.id, entry]));
+  const featuredCollections = workspace.collections.slice(0, 3).map((collection) => {
+    const members = collection.entryIds.flatMap((id) => {
+      const entry = activeById.get(id);
+      return entry ? [entry] : [];
+    });
+    return { collection, first: members[0], count: members.length };
+  });
   const linkCount = workspace.relationships.filter(
     (link) => activeIds.has(link.sourceId) && activeIds.has(link.targetId),
   ).length;
@@ -323,6 +375,46 @@ export function Overview({ workspace, onOpen, onFavorite, onCreate, onNavigate }
               <p className="empty-inline">Your recent edits will appear here.</p>
             )}
           </div>
+          <section className="aside-card activity-card dashboard-list" aria-labelledby="overview-collections">
+            <div className="aside-heading">
+              <div>
+                <p className="eyebrow">CURATED STORIES</p>
+                <h3 id="overview-collections">Featured collections</h3>
+              </div>
+              <FolderOpen size={16} className="subtle-icon" aria-hidden="true" />
+            </div>
+            {featuredCollections.length ? (
+              <>
+                <div className="activity-list">
+                  {featuredCollections.map(({ collection, first, count }) => (
+                    <button key={collection.id} onClick={() => onOpenCollection(collection.id)}>
+                      <span className="activity-thumb dashboard-collection-thumb" aria-hidden="true">
+                        {first ? <EntryImage entry={first} /> : <FolderOpen size={16} />}
+                      </span>
+                      <span className="activity-copy">
+                        <strong>{collection.name}</strong>
+                        <small>
+                          {count} {count === 1 ? 'active entry' : 'active entries'}
+                        </small>
+                      </span>
+                      <ChevronRight size={14} aria-hidden="true" />
+                    </button>
+                  ))}
+                </div>
+                <p className="dashboard-list-more">
+                  The first three in collection order appear here. Arrange collections to change them.
+                </p>
+              </>
+            ) : (
+              <p className="empty-inline dashboard-list-empty">Create a collection to feature it here.</p>
+            )}
+            <button
+              className="text-button dashboard-collections-link"
+              onClick={() => onNavigate('collections')}
+            >
+              View all collections <ArrowRight size={14} aria-hidden="true" />
+            </button>
+          </section>
           {dashboardLists.map((list) => (
             <section
               className="aside-card activity-card dashboard-list"
@@ -363,6 +455,11 @@ export function Overview({ workspace, onOpen, onFavorite, onCreate, onNavigate }
                 </>
               ) : (
                 <p className="empty-inline dashboard-list-empty">{list.empty}</p>
+              )}
+              {list.key === 'review' && (
+                <p className="dashboard-list-more">
+                  Based on status and timeline order only. These are prompts, not errors or canon changes.
+                </p>
               )}
             </section>
           ))}
@@ -409,8 +506,8 @@ export function ArchivePage({
     ),
   ].sort();
   const search = useMemo(
-    () => searchArchiveQuery(workspace.entries, workspace.relationships, query),
-    [workspace.entries, workspace.relationships, query],
+    () => searchArchiveQuery(workspace.entries, workspace.relationships, query, workspace.collections),
+    [workspace.entries, workspace.relationships, workspace.collections, query],
   );
   const results = useMemo(() => {
     let items = search.entries.filter(
@@ -558,18 +655,24 @@ export function ArchivePage({
           <code>? field:&quot;Birthplace=Moonhaven&quot; linked:&quot;Astral Compass&quot;</code>.
         </p>
         <p>
-          Fields: <code>text:</code>, <code>title:</code>, <code>alias:</code>, <code>tag:</code>,{' '}
-          <code>type:</code>, <code>status:</code>, <code>field:</code>, <code>linked:</code>,{' '}
-          <code>link:</code> (connection type), and <code>has:</code> (image, links, notes, details, aliases,
-          revisions). Tag, type, status, detail label, and connection type match exactly; other text values
-          match part of the text. Searches are case-insensitive. Saved views keep the query.
+          Fields: <code>text:</code>, <code>title:</code>, <code>summary:</code>, <code>notes:</code>,{' '}
+          <code>alias:</code>, <code>tag:</code>, <code>type:</code>, <code>status:</code>,{' '}
+          <code>field:</code>, <code>linked:</code>, <code>link:</code> (connection type), and{' '}
+          <code>has:</code> (image, links, notes, details, aliases, revisions, or collection). Use{' '}
+          <code>collection:&quot;name&quot;</code> for membership and <code>favorite:true</code> or{' '}
+          <code>favorite:false</code> for favorites. Tag, type, status, collection name, detail label, and
+          connection type match exactly; other text values match part of the text. Searches are
+          case-insensitive. Saved views keep the query.
         </p>
         <p>
           Filter creation or edit dates using UTC calendar days:{' '}
           <code>? created:&gt;=2026-01-01 updated:&lt;=2026-12-31</code>. Use <code>=</code> or no comparison
           for one day, and <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>, or <code>&gt;=</code> for
-          before or after.
+          before or after. For fictional timeline text, use <code>eventdate:</code>, <code>calendar:</code>,{' '}
+          <code>era:</code>, or <code>precision:exact</code> (also unspecified, approximate, range, unknown).
+          These text filters do not interpret or order fictional dates.
         </p>
+        <DateSearchBuilder query={query} onChange={setQuery} />
       </details>
       {search.error && (
         <p className="advanced-search-error" role="status">
@@ -713,9 +816,51 @@ export function CollectionsPage({
   onFavorite,
   onCreateCollection,
   onEditCollection,
-}: SharedProps & { onCreateCollection: () => void; onEditCollection: (collection: Collection) => void }) {
-  const [selected, setSelected] = useState<string | null>(null);
+  onMoveCollection,
+  cloudBusy,
+  initialCollectionId,
+}: SharedProps & {
+  onCreateCollection: () => void;
+  onEditCollection: (collection: Collection) => void;
+  onMoveCollection: (id: string, direction: -1 | 1) => boolean;
+  cloudBusy: boolean;
+  initialCollectionId: string | null;
+}) {
+  const [selected, setSelected] = useState<string | null>(initialCollectionId);
+  const [orderTarget, setOrderTarget] = useState('');
+  const [orderMessage, setOrderMessage] = useState('');
+  const orderHelpId = useId();
+  const earlierRef = useRef<HTMLButtonElement>(null);
+  const laterRef = useRef<HTMLButtonElement>(null);
+  const orderId = workspace.collections.some((item) => item.id === orderTarget)
+    ? orderTarget
+    : (workspace.collections[0]?.id ?? '');
+  const orderPosition = workspace.collections.findIndex((item) => item.id === orderId);
+  function moveSelectedCollection(direction: -1 | 1) {
+    const nextPosition = orderPosition + direction;
+    if (!orderId || orderPosition < 0 || nextPosition < 0 || nextPosition >= workspace.collections.length)
+      return;
+    if (!onMoveCollection(orderId, direction)) return;
+    setOrderMessage(
+      `${workspace.collections[orderPosition].name} moved to position ${nextPosition + 1} of ${workspace.collections.length}.`,
+    );
+    if (nextPosition === 0) requestAnimationFrame(() => laterRef.current?.focus());
+    else if (nextPosition === workspace.collections.length - 1)
+      requestAnimationFrame(() => earlierRef.current?.focus());
+  }
   const collection = workspace.collections.find((item) => item.id === selected);
+  const selectedHeading = useRef<HTMLHeadingElement>(null);
+  const collectionListHeading = useRef<HTMLHeadingElement>(null);
+  const hadSelection = useRef(false);
+  useEffect(() => {
+    if (collection) hadSelection.current = true;
+    else if (!hadSelection.current) return;
+    else hadSelection.current = false;
+    const frame = requestAnimationFrame(() =>
+      (collection ? selectedHeading.current : collectionListHeading.current)?.focus({ preventScroll: true }),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [collection?.id]);
   const members = collection
     ? collection.entryIds.flatMap((id) => {
         const item = workspace.entries.find((entry) => entry.id === id && !entry.archivedAt);
@@ -731,7 +876,7 @@ export function CollectionsPage({
         <div className="page-heading">
           <div>
             <p className="eyebrow">YOUR CURATED COLLECTION</p>
-            <h1>
+            <h1 ref={selectedHeading} tabIndex={-1}>
               {collection.name}
               <span className="title-count">{members.length}</span>
             </h1>
@@ -781,7 +926,7 @@ export function CollectionsPage({
           <p className="eyebrow">
             <span className="eyebrow-star">✦</span> GATHER YOUR STORIES
           </p>
-          <h1>
+          <h1 ref={collectionListHeading} tabIndex={-1}>
             Collections<span className="title-count">{workspace.collections.length}</span>
           </h1>
           <p className="page-subtitle">A place for the stories that belong together.</p>
@@ -793,6 +938,56 @@ export function CollectionsPage({
           </button>
         </div>
       </div>
+      {workspace.collections.length > 1 && (
+        <details className="collection-order collection-list-order">
+          <summary>Arrange collections</summary>
+          <label className="field">
+            <span>Collection order</span>
+            <select
+              size={Math.min(Math.max(workspace.collections.length, 2), 8)}
+              value={orderId}
+              aria-describedby={orderHelpId}
+              onChange={(event) => {
+                setOrderTarget(event.currentTarget.value);
+                setOrderMessage('');
+              }}
+            >
+              {workspace.collections.map((item, index) => (
+                <option key={item.id} value={item.id}>
+                  {index + 1}. {item.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p id={orderHelpId} className="collection-order-help">
+            Choose a collection and move it earlier or later. Changes save with the archive; entries and their
+            order inside collections are unchanged.
+          </p>
+          <div className="collection-order-actions">
+            <button
+              ref={earlierRef}
+              type="button"
+              className="button button-subtle"
+              disabled={cloudBusy || orderPosition <= 0}
+              onClick={() => moveSelectedCollection(-1)}
+            >
+              <ArrowUp size={14} /> Move collection earlier
+            </button>
+            <button
+              ref={laterRef}
+              type="button"
+              className="button button-subtle"
+              disabled={cloudBusy || orderPosition < 0 || orderPosition >= workspace.collections.length - 1}
+              onClick={() => moveSelectedCollection(1)}
+            >
+              <ArrowDown size={14} /> Move collection later
+            </button>
+          </div>
+          <p className="collection-order-message" role="status">
+            {orderMessage}
+          </p>
+        </details>
+      )}
       {workspace.collections.length ? (
         <div className="collections-grid">
           {workspace.collections.map((item, index) => {
@@ -846,8 +1041,14 @@ export function CollectionsPage({
   );
 }
 
-export function TimelinePage({ workspace, onOpen, onCreate }: SharedProps) {
-  const [direction, setDirection] = useState('Chronological');
+export function TimelinePage({
+  workspace,
+  onOpen,
+  onCreate,
+  onSaveVisualView,
+  onDeleteVisualView,
+}: SharedProps & VisualViewActions) {
+  const [direction, setDirection] = useState<TimelineView['direction']>('Chronological');
   const [era, setEra] = useState('');
   const [calendar, setCalendar] = useState('');
   const [tag, setTag] = useState('');
@@ -898,6 +1099,20 @@ export function TimelinePage({ workspace, onOpen, onCreate }: SharedProps) {
           </button>
         </div>
       </div>
+      <VisualViews
+        views={visualViewsOf(workspace).filter((view) => view.kind === 'timeline')}
+        current={{ kind: 'timeline', direction, era, calendar, tag, relatedId: related }}
+        onApply={(view) => {
+          if (view.kind !== 'timeline') return;
+          setDirection(view.direction);
+          setEra(view.era);
+          setCalendar(view.calendar);
+          setTag(view.tag);
+          setRelated(view.relatedId);
+        }}
+        onSave={onSaveVisualView}
+        onDelete={onDeleteVisualView}
+      />
       {allEvents.length ? (
         <div className="timeline-wrap">
           <div className="timeline-intro">
@@ -914,7 +1129,10 @@ export function TimelinePage({ workspace, onOpen, onCreate }: SharedProps) {
           <div className="timeline-filters" aria-label="Timeline filters">
             <label>
               Order
-              <select value={direction} onChange={(event) => setDirection(event.target.value)}>
+              <select
+                value={direction}
+                onChange={(event) => setDirection(event.target.value as TimelineView['direction'])}
+              >
                 <option>Chronological</option>
                 <option>Reverse chronological</option>
               </select>
@@ -923,6 +1141,7 @@ export function TimelinePage({ workspace, onOpen, onCreate }: SharedProps) {
               Era
               <select value={era} onChange={(event) => setEra(event.target.value)}>
                 <option value="">All eras</option>
+                {era && !eras.includes(era) && <option value={era}>{era} (unavailable)</option>}
                 {eras.map((value) => (
                   <option key={value}>{value}</option>
                 ))}
@@ -932,6 +1151,9 @@ export function TimelinePage({ workspace, onOpen, onCreate }: SharedProps) {
               Calendar
               <select value={calendar} onChange={(event) => setCalendar(event.target.value)}>
                 <option value="">All calendars</option>
+                {calendar && !calendars.includes(calendar) && (
+                  <option value={calendar}>{calendar} (unavailable)</option>
+                )}
                 {calendars.map((value) => (
                   <option key={value}>{value}</option>
                 ))}
@@ -941,6 +1163,7 @@ export function TimelinePage({ workspace, onOpen, onCreate }: SharedProps) {
               Tag
               <select value={tag} onChange={(event) => setTag(event.target.value)}>
                 <option value="">All tags</option>
+                {tag && !tags.includes(tag) && <option value={tag}>{tag} (unavailable)</option>}
                 {tags.map((value) => (
                   <option key={value}>{value}</option>
                 ))}
@@ -950,6 +1173,10 @@ export function TimelinePage({ workspace, onOpen, onCreate }: SharedProps) {
               Connected entry
               <select value={related} onChange={(event) => setRelated(event.target.value)}>
                 <option value="">Any connection</option>
+                {related &&
+                  !workspace.entries.some(
+                    (entry) => entry.id === related && !entry.archivedAt && entry.type !== 'Event',
+                  ) && <option value={related}>Unavailable saved entry</option>}
                 {workspace.entries
                   .filter((entry) => !entry.archivedAt && entry.type !== 'Event')
                   .map((entry) => (
@@ -1014,7 +1241,9 @@ export function RelationshipsPage({
   workspace,
   onOpen,
   onConnect,
-}: SharedProps & { onConnect: (id: string) => void }) {
+  onSaveVisualView,
+  onDeleteVisualView,
+}: SharedProps & VisualViewActions & { onConnect: (id: string) => void }) {
   const active = workspace.entries.filter((entry) => !entry.archivedAt);
   const [selectedId, setSelectedId] = useState(active[0]?.id ?? '');
   const [graphQuery, setGraphQuery] = useState('');
@@ -1091,10 +1320,6 @@ export function RelationshipsPage({
   const [linkPage, setLinkPage] = useState(1);
   useEffect(() => setLinkPage(1), [relationshipType]);
   useEffect(() => {
-    if (relationshipType && !workspace.relationships.some((link) => link.type === relationshipType))
-      setRelationshipType('');
-  }, [workspace.relationships, relationshipType]);
-  useEffect(() => {
     const currentIds = new Set(
       workspace.entries.filter((entry) => !entry.archivedAt).map((entry) => entry.id),
     );
@@ -1117,6 +1342,18 @@ export function RelationshipsPage({
       return next.length === current.length ? current : next;
     });
   }, [workspace.entries]);
+  const graphSettings: VisualViewSettings = {
+    kind: 'graph',
+    query: graphQuery,
+    relationshipType,
+    focusId: selected?.id ?? '',
+    pinnedIds: pinned,
+    expandedIds: expanded,
+    hiddenIds: [...hidden],
+    zoom,
+    panX: pan.x,
+    panY: pan.y,
+  };
   const linkPages = Math.max(1, Math.ceil(relationships.length / 30));
   const safeLinkPage = Math.min(linkPage, linkPages);
   const visibleLinks = relationships.slice((safeLinkPage - 1) * 30, safeLinkPage * 30);
@@ -1129,6 +1366,37 @@ export function RelationshipsPage({
   );
   const viewWidth = 900 / zoom;
   const viewHeight = 450 / zoom;
+  function applyGraphView(view: VisualView) {
+    if (view.kind !== 'graph') return;
+    let nextHidden = view.hiddenIds.filter((id) => ids.has(id));
+    if (active.length && nextHidden.length === active.length)
+      nextHidden = nextHidden.filter((id) => id !== active[0].id);
+    const hiddenSet = new Set(nextHidden);
+    const nextPinned = view.pinnedIds.filter((id) => ids.has(id) && !hiddenSet.has(id));
+    const nextExpanded = view.expandedIds.filter((id) => ids.has(id) && !hiddenSet.has(id));
+    const focus =
+      view.focusId && ids.has(view.focusId) && !hiddenSet.has(view.focusId)
+        ? view.focusId
+        : (active.find((entry) => !hiddenSet.has(entry.id))?.id ?? '');
+    const missing =
+      nextHidden.length !== view.hiddenIds.length ||
+      nextPinned.length !== view.pinnedIds.length ||
+      nextExpanded.length !== view.expandedIds.length ||
+      (!!view.focusId && focus !== view.focusId);
+    setGraphQuery(view.query);
+    setRelationshipType(view.relationshipType);
+    setSelectedId(focus);
+    setPinnedIds(nextPinned);
+    setExpandedIds(nextExpanded);
+    setHiddenIds(nextHidden);
+    setZoom(view.zoom);
+    setPan({ x: view.panX, y: view.panY });
+    setNodeMessage(
+      missing
+        ? 'Some saved entries are unavailable; the diagram uses the remaining active entries.'
+        : 'Saved diagram view applied.',
+    );
+  }
   function focusGraphEntry(id: string) {
     const entry = entryById.get(id);
     if (!entry) return;
@@ -1220,6 +1488,13 @@ export function RelationshipsPage({
           </button>
         )}
       </div>
+      <VisualViews
+        views={visualViewsOf(workspace).filter((view) => view.kind === 'graph')}
+        current={graphSettings}
+        onApply={applyGraphView}
+        onSave={onSaveVisualView}
+        onDelete={onDeleteVisualView}
+      />
       {selected ? (
         <>
           <div className="relationship-layout">
@@ -1229,6 +1504,7 @@ export function RelationshipsPage({
                   Find an entry
                   <input
                     value={graphQuery}
+                    maxLength={500}
                     onChange={(event) => setGraphQuery(event.target.value)}
                     placeholder="Search names or aliases"
                   />
@@ -1250,6 +1526,9 @@ export function RelationshipsPage({
                     onChange={(event) => setRelationshipType(event.target.value)}
                   >
                     <option value="">All relationship types</option>
+                    {relationshipType && !relationshipTypes.includes(relationshipType) && (
+                      <option value={relationshipType}>{relationshipType} (unavailable)</option>
+                    )}
                     {relationshipTypes.map((type) => (
                       <option key={type}>{type}</option>
                     ))}
@@ -1328,8 +1607,8 @@ export function RelationshipsPage({
                 Expand keeps connected entries visible while you explore. Pins and expanded entries share 11
                 spaces; the selected entry has its own. Expansion uses the current relationship filter, but
                 kept entries stay when the filter changes. These controls reset when you leave the diagram or
-                change archives. Hiding never deletes entries or removes them from the list or graph-data
-                export.
+                change archives unless you save and reapply a diagram view. Hiding never deletes entries or
+                removes them from the list or graph-data export.
               </p>
               <p className="graph-node-status" role="status">
                 {nodeMessage}
@@ -1666,6 +1945,8 @@ export function SettingsPage({
   onRestore,
   onRecoverDraft,
   onStartFresh,
+  onSaveCustomType,
+  onDeleteCustomType,
 }: {
   workspace: Workspace;
   cloud: CloudArchive;
@@ -1686,9 +1967,28 @@ export function SettingsPage({
   onRestore: (id: string) => void;
   onRecoverDraft: (draft: RecoverableDraft) => void;
   onStartFresh: () => void;
+  onSaveCustomType: (
+    definition: CustomTypeDefinition,
+    original: CustomTypeDefinition | null,
+  ) => string | null;
+  onDeleteCustomType: (id: string) => boolean;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const markdownRef = useRef<HTMLInputElement>(null);
+  const [printPreview, setPrintPreview] = useState<{ scope: string; html: string } | null>(null);
+  const [templateDirty, setTemplateDirty] = useState(false);
+  const [templateScopeNotice, setTemplateScopeNotice] = useState(false);
+  const previousImportScope = useRef(importScope);
+  // Never carry a printable snapshot or an unsaved template editor across an
+  // account or universe change. Explain any forced discard without exposing
+  // the previous scope's content.
+  useEffect(() => setPrintPreview(null), [importScope]);
+  useEffect(() => {
+    if (previousImportScope.current !== importScope) {
+      previousImportScope.current = importScope;
+      setTemplateScopeNotice(templateDirty);
+    }
+  }, [importScope, templateDirty]);
   const archived = workspace.entries.filter((entry) => entry.archivedAt);
   return (
     <>
@@ -1704,9 +2004,24 @@ export function SettingsPage({
       <div className="settings-layout">
         <div className="settings-main">
           <AppearanceStudio />
+          <CustomTypeSettings
+            key={importScope}
+            definitions={customTypeDefinitionsOf(workspace)}
+            onSave={onSaveCustomType}
+            onDelete={onDeleteCustomType}
+            onDirtyChange={setTemplateDirty}
+            scopeChangeNotice={templateScopeNotice}
+            onDismissNotice={() => setTemplateScopeNotice(false)}
+          />
           <CloudSettings cloud={cloud} storageBlocked={storageBlocked} />
           <ShareSettings workspace={workspace} cloud={cloud} storageBlocked={storageBlocked} />
-          <DraftRecoverySettings onRecover={onRecoverDraft} />
+          <PublicPublishing workspace={workspace} cloud={cloud} storageBlocked={storageBlocked} />
+          <DraftRecoverySettings
+            onRecover={onRecoverDraft}
+            cloud={cloud}
+            workspace={workspace}
+            storageBlocked={storageBlocked}
+          />
           <section className="settings-card">
             <div className="settings-title">
               <span className="settings-icon">
@@ -1739,8 +2054,8 @@ export function SettingsPage({
             </div>
             <p className="settings-description">
               Download a JSON backup to restore the saved archive, including connections, collections, and
-              revisions. Markdown, HTML, and ZIP are readable copies of active entries; only JSON is a
-              complete backup of saved work.
+              revisions. Markdown, HTML, ZIP and print/PDF are readable copies of active entries; only JSON is
+              a complete backup of saved work.
             </p>
             <div className="settings-actions">
               <button className="button button-subtle" onClick={onExportJson}>
@@ -1754,6 +2069,12 @@ export function SettingsPage({
               </button>
               <button className="button button-subtle" onClick={onExportHtml}>
                 <FileText size={15} /> Export readable HTML
+              </button>
+              <button
+                className="button button-subtle"
+                onClick={() => setPrintPreview({ scope: importScope, html: makeStaticHtml(workspace) })}
+              >
+                <FileText size={15} /> Print / save as PDF
               </button>
               <button className="button button-subtle" onClick={() => markdownRef.current?.click()}>
                 <Upload size={15} /> Import Markdown
@@ -1788,9 +2109,9 @@ export function SettingsPage({
               />
             </div>
             <p className="settings-description markdown-import-help">
-              Import one file into the entry editor, or preview up to 50 files at once (200 KB per file, 2 MB
-              total). Multi-file import adds entries; it does not restore a backup or overwrite existing
-              entries.
+              Import one file into the editor, or preview up to 50 Markdown files, including from a ZIP (200
+              KB per file, 2 MB uncompressed in total; ZIP up to 20 MB). Batch import adds entries; it does
+              not restore a backup or overwrite existing entries.
             </p>
           </section>
           <section className="settings-card">
@@ -1865,6 +2186,9 @@ export function SettingsPage({
           </div>
         </aside>
       </div>
+      {printPreview?.scope === importScope && (
+        <PrintArchive html={printPreview.html} onClose={() => setPrintPreview(null)} />
+      )}
     </>
   );
 }

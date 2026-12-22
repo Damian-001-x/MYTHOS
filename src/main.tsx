@@ -24,6 +24,7 @@ import './appearance.css';
 
 const App = lazy(() => import('./App'));
 const SharedArchive = lazy(() => import('./components/SharedArchive'));
+const PublicCatalog = lazy(() => import('./components/PublicCatalog'));
 
 const LOCAL_ENTRY_KEY = 'mythos-codex.local-entry.v1';
 
@@ -94,6 +95,27 @@ function Root() {
             }
           >
             <SharedArchive token={hash.slice(7)} assistantAction={assistantAction} />
+          </Suspense>
+        )}
+      </PublicAssistantSurface>
+    );
+  }
+  if (hash === '#discover' || hash.startsWith('#public/')) {
+    return (
+      <PublicAssistantSurface area="public" routeScope={publicRouteScope} session={session}>
+        {(assistantAction) => (
+          <Suspense
+            fallback={
+              <main className="shared-main" role="status">
+                Opening public universes…
+              </main>
+            }
+          >
+            {hash === '#discover' ? (
+              <PublicCatalog assistantAction={assistantAction} />
+            ) : (
+              <SharedArchive kind="public" token={hash.slice(8)} assistantAction={assistantAction} />
+            )}
           </Suspense>
         )}
       </PublicAssistantSurface>
