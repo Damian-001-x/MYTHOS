@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import {
   Activity,
   ArrowDownToLine,
-  Clock3,
   Database,
   Link2,
   RefreshCw,
@@ -20,6 +19,9 @@ import {
 } from '../lib/admin';
 import { AssistantRequest } from './Assistant';
 import { AiAdministration } from './AiAdministration';
+import { AccountManagement } from './AccountManagement';
+import { AdminDiagnostics } from './AdminDiagnostics';
+import { AdminAudit } from './AdminAudit';
 import { HoldToConfirm } from './HoldToConfirm';
 
 type Access = { allowed: boolean; checking: boolean; error: boolean; retry: () => void };
@@ -49,8 +51,6 @@ export function AdminPage({ cloud, access }: { cloud: CloudArchive; access: Acce
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [aiContext, setAiContext] = useState('');
-  const [accountQuery, setAccountQuery] = useState('');
-  const [accountStatus, setAccountStatus] = useState('all');
   const accountId = cloud.session?.user.id;
 
   useEffect(() => {
@@ -161,14 +161,6 @@ export function AdminPage({ cloud, access }: { cloud: CloudArchive; access: Acce
     );
   }
 
-  const visibleAccounts =
-    overview?.recent_accounts.filter((account) => {
-      const matchesQuery = (account.email || '').toLowerCase().includes(accountQuery.trim().toLowerCase());
-      const matchesStatus =
-        accountStatus === 'all' || (accountStatus === 'confirmed' ? account.confirmed : !account.confirmed);
-      return matchesQuery && matchesStatus;
-    }) ?? [];
-
   const stats = overview
     ? [
         {
@@ -266,80 +258,20 @@ export function AdminPage({ cloud, access }: { cloud: CloudArchive; access: Acce
           </div>
           <div className="admin-columns">
             <div className="admin-main">
+              <AdminDiagnostics
+                refreshVersion={refreshVersion}
+                onRefresh={() => setRefreshVersion((value) => value + 1)}
+              />
+              <AccountManagement
+                refreshVersion={refreshVersion}
+                onRefresh={() => setRefreshVersion((value) => value + 1)}
+              />
               <AiAdministration
                 overview={overview}
                 cloud={cloud}
                 refreshVersion={refreshVersion}
                 onRefresh={() => setRefreshVersion((value) => value + 1)}
               />
-              <section className="settings-card" aria-labelledby="admin-accounts">
-                <div className="settings-title">
-                  <span className="settings-icon">
-                    <UsersRound size={19} />
-                  </span>
-                  <div>
-                    <h2 id="admin-accounts">Recent accounts</h2>
-                    <p>The latest 20 registered accounts, not their archive contents.</p>
-                  </div>
-                </div>
-                {overview.recent_accounts.length > 0 && (
-                  <div className="admin-account-filters">
-                    <label className="field">
-                      <span>Search recent accounts</span>
-                      <input
-                        type="search"
-                        value={accountQuery}
-                        onChange={(event) => setAccountQuery(event.target.value)}
-                        placeholder="Search email"
-                      />
-                    </label>
-                    <label className="field">
-                      <span>Account status</span>
-                      <select
-                        value={accountStatus}
-                        onChange={(event) => setAccountStatus(event.target.value)}
-                      >
-                        <option value="all">All statuses</option>
-                        <option value="confirmed">Confirmed</option>
-                        <option value="unconfirmed">Unconfirmed</option>
-                      </select>
-                    </label>
-                  </div>
-                )}
-                {visibleAccounts.length ? (
-                  <div className="admin-table-wrap" role="region" aria-label="Recent accounts" tabIndex={0}>
-                    <table className="admin-table">
-                      <thead>
-                        <tr>
-                          <th scope="col">Account</th>
-                          <th scope="col">Status</th>
-                          <th scope="col">Joined</th>
-                          <th scope="col">Last sign in</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {visibleAccounts.map((account, index) => (
-                          <tr key={`${account.email}-${account.created_at}-${index}`}>
-                            <td>{account.email || 'No email'}</td>
-                            <td>{account.confirmed ? 'Confirmed' : 'Unconfirmed'}</td>
-                            <td>{dateLabel(account.created_at)}</td>
-                            <td>{dateLabel(account.last_sign_in_at)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <p className="settings-description">
-                    {overview.recent_accounts.length
-                      ? 'No recent accounts match these filters.'
-                      : 'No accounts yet.'}
-                  </p>
-                )}
-                <p className="assistant-note">
-                  Account suspension, deletion, and role management are not available in this console.
-                </p>
-              </section>
               <section className="settings-card" aria-labelledby="admin-operations">
                 <div className="settings-title">
                   <span className="settings-icon">
@@ -465,45 +397,7 @@ export function AdminPage({ cloud, access }: { cloud: CloudArchive; access: Acce
                   page is open.
                 </p>
               </section>
-              <section className="settings-card">
-                <div className="settings-title">
-                  <span className="settings-icon">
-                    <Clock3 size={19} />
-                  </span>
-                  <div>
-                    <h2>Admin activity</h2>
-                    <p>Cleanup and AI access changes.</p>
-                  </div>
-                </div>
-                {overview.recent_actions.length ? (
-                  <ul className="admin-audit">
-                    {overview.recent_actions.map((action, index) => (
-                      <li key={`${action.created_at}-${index}`}>
-                        <strong>
-                          {action.action === 'cleanup_expired_shares'
-                            ? `Removed ${action.affected} expired links`
-                            : action.action === 'pause_ai_requests'
-                              ? 'Paused new AI requests'
-                              : action.action === 'resume_ai_requests'
-                                ? 'Resumed AI requests'
-                                : action.action === 'update_ai_limits'
-                                  ? `Updated limits: ${action.details.account_limit ?? '—'} per account / ${action.details.global_limit ?? '—'} global`
-                                  : action.action === 'enable_ai_provider' ||
-                                      action.action === 'disable_ai_provider'
-                                    ? `${action.action === 'enable_ai_provider' ? 'Enabled' : 'Paused'} ${action.details.provider ?? 'AI provider'}`
-                                    : action.action === 'configure_ai_slot' ||
-                                        action.action === 'remove_ai_slot'
-                                      ? `${action.action === 'configure_ai_slot' ? 'Configured' : 'Removed'} ${action.details.provider ?? 'AI provider'} slot`
-                                      : 'Administrative action'}
-                        </strong>
-                        <span>{dateLabel(action.created_at)}</span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="settings-description">No actions recorded.</p>
-                )}
-              </section>
+              <AdminAudit refreshVersion={refreshVersion} />
             </aside>
           </div>
         </>

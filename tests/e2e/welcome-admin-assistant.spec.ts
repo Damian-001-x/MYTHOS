@@ -27,6 +27,10 @@ async function mockService(
     accountLimit?: number;
     modelChangedOnce?: boolean;
     geminiConfigured?: boolean;
+    manyAccounts?: boolean;
+    accountConflictOnce?: boolean;
+    changedAccount?: boolean;
+    auditPages?: boolean;
     assistantAnswer?:
       | string
       | ((body: { profile: string; expectedModel: string; question: string; context: string }) => string);
@@ -51,6 +55,103 @@ async function mockService(
     anthropic: { has_key: false, model: null, alternate_model: null, updated_at: null },
   };
   const now = '2026-12-21T12:00:00.000Z';
+  let accountConflictOnce = options.accountConflictOnce ?? false;
+  let staleUsers = 2;
+  let staleDays = 1;
+  type MockAccount = {
+    id: string;
+    email: string | null;
+    created_at: string;
+    confirmed: boolean;
+    last_sign_in_at: string | null;
+    suspended: boolean;
+    banned_until: string | null;
+    protected: boolean;
+    ban_source: 'none' | 'console' | 'external' | 'changed';
+  };
+  const roster: MockAccount[] = [
+    {
+      id: '11111111-1111-4111-8111-111111111111',
+      email: 'private-account@example.invalid',
+      created_at: now,
+      confirmed: true,
+      last_sign_in_at: null,
+      suspended: options.changedAccount ?? false,
+      banned_until: options.changedAccount ? '2126-12-21T12:00:00.000Z' : null,
+      protected: false,
+      ban_source: options.changedAccount ? 'changed' : 'none',
+    },
+    {
+      id: '22222222-2222-4222-8222-222222222222',
+      email: 'outside@example.invalid',
+      created_at: now,
+      confirmed: false,
+      last_sign_in_at: null,
+      suspended: true,
+      banned_until: '2126-12-21T12:00:00.000Z',
+      protected: false,
+      ban_source: 'external',
+    },
+    {
+      id: account.id,
+      email: account.email,
+      created_at: now,
+      confirmed: true,
+      last_sign_in_at: now,
+      suspended: false,
+      banned_until: null,
+      protected: true,
+      ban_source: 'none',
+    },
+    ...(options.manyAccounts
+      ? Array.from({ length: 30 }, (_, index): MockAccount => ({
+          id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+          email: `older-${String(index + 1).padStart(2, '0')}@example.invalid`,
+          created_at: now,
+          confirmed: true,
+          last_sign_in_at: null,
+          suspended: false,
+          banned_until: null,
+          protected: false,
+          ban_source: 'none',
+        }))
+      : []),
+  ];
+  type MockAudit = {
+    id: number;
+    action: string;
+    affected: number;
+    created_at: string;
+    actor_email: string | null;
+    target_user_id: string | null;
+    target_email: string | null;
+    details: object;
+  };
+  let nextAuditId = options.auditPages ? 30 : 0;
+  const audit: MockAudit[] = options.auditPages
+    ? Array.from({ length: 30 }, (_, index) => ({
+        id: 30 - index,
+        action: 'pause_ai_requests',
+        affected: 1,
+        created_at: now,
+        actor_email: account.email,
+        target_user_id: null,
+        target_email: null,
+        details: {},
+      }))
+    : [];
+  function record(action: string, affected: number, target?: MockAccount, details: object = {}) {
+    audit.unshift({
+      id: ++nextAuditId,
+      action,
+      affected,
+      created_at: now,
+      actor_email: account.email,
+      target_user_id: target?.id ?? null,
+      target_email: target?.email ?? null,
+      details,
+    });
+  }
   const sample = createSampleWorkspace();
   await page.route(`${endpoint}/**`, async (route) => {
     const url = new URL(route.request().url());
@@ -147,10 +248,107 @@ async function mockService(
         recent_actions: expired ? [] : [{ action: 'cleanup_expired_shares', affected: 2, created_at: now }],
       });
     }
+    if (url.pathname === '/rest/v1/rpc/mythos_admin_search_accounts') {
+      if (!isAdmin) return json({ code: '42501', message: 'Administrator access denied' }, 403);
+      const { p_query, p_status, p_offset } = body as { p_query: string; p_status: string; p_offset: number };
+      const matching = roster.filter(
+        (item) =>
+          (item.email || '').toLowerCase().includes(p_query.toLowerCase()) &&
+          (p_status === 'all' ||
+            (p_status === 'confirmed' && item.confirmed) ||
+            (p_status === 'unconfirmed' && !item.confirmed) ||
+            (p_status === 'suspended' && item.suspended)),
+      );
+      return json({
+        items: matching.slice(p_offset, p_offset + 25),
+        has_more: matching.length > p_offset + 25,
+      });
+    }
+    if (url.pathname === '/rest/v1/rpc/mythos_admin_set_account_suspended') {
+      if (!isAdmin) return json({ code: '42501', message: 'Administrator access denied' }, 403);
+      if (accountConflictOnce) {
+        accountConflictOnce = false;
+        return json({ code: '40001', message: 'State changed' }, 409);
+      }
+      const change = body as { p_user_id: string; p_expected_email: string | null; p_suspended: boolean };
+      const target = roster.find((item) => item.id === change.p_user_id);
+      if (
+        !target ||
+        target.protected ||
+        target.email !== change.p_expected_email ||
+        ['external', 'changed'].includes(target.ban_source)
+      )
+        return json({ code: '40001', message: 'State changed' }, 409);
+      target.suspended = change.p_suspended;
+      target.ban_source = change.p_suspended ? 'console' : 'none';
+      target.banned_until = change.p_suspended ? '2126-12-21T12:00:00.000Z' : null;
+      record(change.p_suspended ? 'suspend_account' : 'reactivate_account', 1, target);
+      return json({ changed: true, suspended: target.suspended, banned_until: target.banned_until });
+    }
+    if (url.pathname === '/rest/v1/rpc/mythos_admin_release_suspension_record') {
+      if (!isAdmin) return json({ code: '42501', message: 'Administrator access denied' }, 403);
+      const change = body as { p_user_id: string; p_expected_email: string | null };
+      const target = roster.find((item) => item.id === change.p_user_id);
+      if (
+        !target ||
+        target.protected ||
+        target.email !== change.p_expected_email ||
+        target.ban_source !== 'changed'
+      )
+        return json({ code: '40001', message: 'State changed' }, 409);
+      target.ban_source = target.suspended ? 'external' : 'none';
+      record('release_suspension_record', 1, target);
+      return json(true);
+    }
+    if (url.pathname === '/rest/v1/rpc/mythos_admin_diagnostics') {
+      if (!isAdmin) return json({ code: '42501', message: 'Administrator access denied' }, 403);
+      return json({
+        generated_at: now,
+        suspended_accounts: roster.filter((item) => item.suspended).length,
+        recent_signins: 1,
+        revisions: 17,
+        saved_views: 4,
+        shares_expiring_7d: 1,
+        stale_ai_user_rows: staleUsers,
+        stale_ai_day_rows: staleDays,
+        archive_storage_bytes: 2048,
+        history: Array.from({ length: 14 }, (_, index) => ({
+          day: `2026-12-${String(index + 8).padStart(2, '0')}`,
+          accounts: index === 13 ? 2 : 0,
+          archives: index === 12 ? 1 : 0,
+          ai_claims: index === 13 ? 3 : 0,
+        })),
+      });
+    }
+    if (url.pathname === '/rest/v1/rpc/mythos_admin_cleanup_stale_ai_usage') {
+      if (!isAdmin) return json({ code: '42501', message: 'Administrator access denied' }, 403);
+      const removed = { user_rows: staleUsers, day_rows: staleDays };
+      staleUsers = 0;
+      staleDays = 0;
+      record('cleanup_stale_ai_usage', removed.user_rows + removed.day_rows, undefined, removed);
+      return json(removed);
+    }
+    if (url.pathname === '/rest/v1/rpc/mythos_admin_audit_history') {
+      if (!isAdmin) return json({ code: '42501', message: 'Administrator access denied' }, 403);
+      const { p_before, p_category } = body as { p_before: number | null; p_category: string };
+      const filtered = audit.filter(
+        (item) =>
+          (p_before === null || item.id < p_before) &&
+          (p_category === 'all' ||
+            (p_category === 'accounts' &&
+              ['suspend_account', 'reactivate_account', 'release_suspension_record'].includes(item.action)) ||
+            (p_category === 'maintenance' &&
+              ['cleanup_expired_shares', 'cleanup_stale_ai_usage'].includes(item.action)) ||
+            (p_category === 'ai' && item.action.includes('ai'))),
+      );
+      const items = filtered.slice(0, 25);
+      return json({ items, next_before: filtered.length > 25 ? items[items.length - 1].id : null });
+    }
     if (url.pathname === '/rest/v1/rpc/mythos_admin_cleanup_expired_shares') {
       if (!isAdmin) return json({ code: '42501', message: 'Administrator access denied' }, 403);
       const removed = expired;
       expired = 0;
+      record('cleanup_expired_shares', removed);
       return json(removed);
     }
     if (url.pathname === '/rest/v1/rpc/mythos_admin_set_ai_enabled') {
@@ -487,7 +685,10 @@ test('the light palette remains readable in the authorized admin console and con
   await signInFromLanding(page);
   await expect(page.getByRole('heading', { name: /Admin console/ })).toBeVisible();
   await expect(page.getByText('private-account@example.invalid')).toBeVisible();
+  await page.getByText('View 14-day usage trends').click();
+  await expect(page.getByRole('region', { name: 'Daily usage trends' })).toBeVisible();
   await wcag(page);
+  await page.getByText('View 14-day usage trends').click();
   const geminiSlot = page
     .getByRole('region', { name: 'AI provider keys' })
     .locator('details')
@@ -590,7 +791,7 @@ test('does not silently select another model when Gemini is not configured', asy
   });
 });
 
-test('lets an administrator search recent accounts and review policy changes before applying them', async ({
+test('lets an administrator search all accounts and review policy changes before applying them', async ({
   page,
 }) => {
   const requests = await mockService(page, true);
@@ -598,9 +799,9 @@ test('lets an administrator search recent accounts and review policy changes bef
   await signInFromLanding(page);
   await expect(page.getByRole('heading', { name: 'Model control' })).toBeVisible();
   await expect(page.getByLabel('AI request claims by day').locator('li')).toHaveCount(7);
-  await page.getByLabel('Search recent accounts').fill('no-such-account');
-  await expect(page.getByText('No recent accounts match these filters.')).toBeVisible();
-  await page.getByLabel('Search recent accounts').clear();
+  await page.getByLabel('Search accounts').fill('no-such-account');
+  await expect(page.getByText('No accounts match these filters.')).toBeVisible();
+  await page.getByLabel('Search accounts').clear();
   await expect(page.getByText('private-account@example.invalid')).toBeVisible();
   await page.getByLabel('Per account (1–10)').fill('4');
   await page.getByLabel('Global (1–100)').fill('30');
@@ -622,6 +823,176 @@ test('lets an administrator search recent accounts and review policy changes bef
     p_provider: 'gemini',
     p_enabled: false,
   });
+});
+
+test('searches beyond recent accounts and confirms suspension and reactivation without exposing private lore', async ({
+  page,
+}) => {
+  const requests = await mockService(page, true, { manyAccounts: true });
+  await page.goto('/#admin');
+  await signInFromLanding(page);
+  const accounts = page.getByRole('region', { name: 'Account management' });
+  await expect(accounts.getByText('private-account@example.invalid')).toBeVisible();
+  const protectedRow = accounts.getByRole('row').filter({ hasText: account.email });
+  await expect(protectedRow.getByText('Protected administrator')).toBeVisible();
+  await expect(protectedRow.getByRole('button')).toHaveCount(0);
+  const externalRow = accounts.getByRole('row').filter({ hasText: 'outside@example.invalid' });
+  await expect(externalRow.getByText('Suspended outside console')).toBeVisible();
+  await expect(externalRow.getByRole('button')).toHaveCount(0);
+  await accounts.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(accounts.getByText('older-30@example.invalid')).toBeVisible();
+  await accounts.getByLabel('Search accounts').fill('older-30');
+  await expect(accounts.getByText('older-30@example.invalid')).toBeVisible();
+  expect(
+    requests.some(
+      (request) =>
+        request.path.endsWith('mythos_admin_search_accounts') &&
+        (request.body as { p_query?: string }).p_query === 'older-30',
+    ),
+  ).toBe(true);
+  await accounts.getByLabel('Search accounts').fill('private-account');
+  const suspend = accounts.getByRole('button', { name: 'Suspend private-account@example.invalid' });
+  await expect(suspend).toBeVisible();
+  let message = '';
+  page.once('dialog', (dialog) => {
+    message = dialog.message();
+    void dialog.dismiss();
+  });
+  await suspend.click();
+  expect(message).toContain('public links and local copies remain available');
+  expect(
+    requests.filter((request) => request.path.endsWith('mythos_admin_set_account_suspended')),
+  ).toHaveLength(0);
+  page.once('dialog', (dialog) => dialog.accept());
+  await suspend.click();
+  await expect(accounts.getByText('private-account@example.invalid was suspended.')).toBeVisible();
+  await expect(
+    accounts.getByRole('button', { name: 'Reactivate private-account@example.invalid' }),
+  ).toBeVisible();
+  expect(
+    requests.find((request) => request.path.endsWith('mythos_admin_set_account_suspended'))?.body,
+  ).toEqual({
+    p_user_id: '11111111-1111-4111-8111-111111111111',
+    p_expected_email: 'private-account@example.invalid',
+    p_suspended: true,
+  });
+  const audit = page.getByRole('region', { name: 'Audit history' });
+  await audit.getByLabel('Activity category').selectOption('accounts');
+  await expect(audit.getByText('Suspended account')).toBeVisible();
+  await expect(audit.getByText('Account: private-account@example.invalid')).toBeVisible();
+  page.once('dialog', (dialog) => dialog.accept());
+  await accounts.getByRole('button', { name: 'Reactivate private-account@example.invalid' }).click();
+  await expect(accounts.getByText('private-account@example.invalid was reactivated.')).toBeVisible();
+  await expect(audit.getByText('Reactivated account')).toBeVisible();
+  await expect(
+    accounts.getByRole('button', { name: 'Suspend private-account@example.invalid' }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Prepare this snapshot for review' }).click();
+  const preview = page.getByLabel('Information to be sent');
+  await expect(preview).not.toContainText('private-account@example.invalid');
+  await expect(preview).not.toContainText('11111111-1111-4111-8111-111111111111');
+});
+
+test('fails closed when an account changes after review', async ({ page }) => {
+  const requests = await mockService(page, true, { accountConflictOnce: true });
+  await page.goto('/#admin');
+  await signInFromLanding(page);
+  const accounts = page.getByRole('region', { name: 'Account management' });
+  const suspend = accounts.getByRole('button', { name: 'Suspend private-account@example.invalid' });
+  await expect(suspend).toBeVisible();
+  page.once('dialog', (dialog) => dialog.accept());
+  await suspend.click();
+  await expect(accounts.getByRole('alert')).toContainText('changed elsewhere');
+  await expect(
+    accounts.getByRole('button', { name: 'Reactivate private-account@example.invalid' }),
+  ).toHaveCount(0);
+  expect(
+    requests.filter((request) => request.path.endsWith('mythos_admin_set_account_suspended')),
+  ).toHaveLength(1);
+});
+
+test('can release a changed console record without clearing an external ban', async ({ page }) => {
+  const requests = await mockService(page, true, { changedAccount: true });
+  await page.goto('/#admin');
+  await signInFromLanding(page);
+  const accounts = page.getByRole('region', { name: 'Account management' });
+  const row = accounts.getByRole('row').filter({ hasText: 'private-account@example.invalid' });
+  await expect(row.getByText('Ban changed outside console')).toBeVisible();
+  await expect(row.getByRole('button', { name: /Reactivate/ })).toHaveCount(0);
+  const release = row.getByRole('button', {
+    name: 'Release suspension record for private-account@example.invalid',
+  });
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await release.click();
+  expect(
+    requests.filter((request) => request.path.endsWith('mythos_admin_release_suspension_record')),
+  ).toHaveLength(0);
+  let message = '';
+  page.once('dialog', (dialog) => {
+    message = dialog.message();
+    void dialog.accept();
+  });
+  await release.click();
+  expect(message).toContain('does not change their Supabase Auth ban');
+  await expect(
+    accounts.getByText(
+      'Released the console suspension record for private-account@example.invalid; its Auth ban was not changed.',
+    ),
+  ).toBeVisible();
+  await expect(row.getByText('Suspended outside console')).toBeVisible();
+  await expect(row.getByRole('button')).toHaveCount(0);
+  const audit = page.getByRole('region', { name: 'Audit history' });
+  await audit.getByLabel('Activity category').selectOption('accounts');
+  await expect(audit.getByText('Released console suspension record')).toBeVisible();
+});
+
+test('shows aggregate daily trends, confirms retention cleanup, and filters the audit trail', async ({
+  page,
+}) => {
+  const requests = await mockService(page, true);
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/#admin');
+  await signInFromLanding(page);
+  const diagnostics = page.getByRole('region', { name: 'Diagnostics & trends' });
+  await expect(diagnostics.getByText('2 KiB')).toBeVisible();
+  await diagnostics.getByText('View 14-day usage trends').click();
+  const trends = diagnostics.getByRole('region', { name: 'Daily usage trends' });
+  await expect(trends.getByRole('row')).toHaveCount(15);
+  await expect(trends).not.toContainText('private-account@example.invalid');
+  const clean = diagnostics.getByRole('button', { name: 'Clean old usage' });
+  await expect(clean).toBeEnabled();
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await clean.click();
+  expect(
+    requests.filter((request) => request.path.endsWith('mythos_admin_cleanup_stale_ai_usage')),
+  ).toHaveLength(0);
+  page.once('dialog', (dialog) => dialog.accept());
+  await clean.click();
+  await expect(diagnostics.getByText('Removed 2 account usage rows and 1 daily budget row.')).toBeVisible();
+  await expect(clean).toBeDisabled();
+  const audit = page.getByRole('region', { name: 'Audit history' });
+  await audit.getByLabel('Activity category').selectOption('maintenance');
+  await expect(audit.getByText('Removed 3 old usage rows')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await wcag(page);
+});
+
+test('loads older audit activity with a cursor', async ({ page }) => {
+  const requests = await mockService(page, true, { auditPages: true });
+  await page.goto('/#admin');
+  await signInFromLanding(page);
+  const audit = page.getByRole('region', { name: 'Audit history' });
+  await audit.getByLabel('Activity category').selectOption('ai');
+  await expect(audit.locator('.admin-audit li')).toHaveCount(25);
+  await audit.getByRole('button', { name: 'Load older activity' }).click();
+  await expect(audit.locator('.admin-audit li')).toHaveCount(30);
+  expect(
+    requests
+      .filter((request) => request.path.endsWith('mythos_admin_audit_history'))
+      .some((request) => (request.body as { p_before: number | null }).p_before !== null),
+  ).toBe(true);
+  await expect(audit.getByRole('button', { name: 'Load older activity' })).toHaveCount(0);
 });
 
 test('keeps the model selector usable without horizontal overflow on a narrow screen', async ({ page }) => {

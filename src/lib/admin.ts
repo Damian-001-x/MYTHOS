@@ -173,3 +173,141 @@ export function aggregateForAssistant(overview: AdminOverview): string {
     2,
   );
 }
+
+const adminAccountSchema = z.object({
+  id: z.string().uuid(),
+  email: z.string().max(320).nullable(),
+  created_at: z.string().max(64).nullable(),
+  confirmed: z.boolean(),
+  last_sign_in_at: z.string().max(64).nullable(),
+  suspended: z.boolean(),
+  banned_until: z.string().max(64).nullable(),
+  protected: z.boolean(),
+  ban_source: z.enum(['none', 'console', 'external', 'changed']),
+});
+const accountPageSchema = z.object({ items: z.array(adminAccountSchema).max(25), has_more: z.boolean() });
+export type AdminAccount = z.infer<typeof adminAccountSchema>;
+export type AccountStatus = 'all' | 'confirmed' | 'unconfirmed' | 'suspended';
+
+export async function searchAdminAccounts(query: string, status: AccountStatus, offset: number) {
+  if (!cloudClient) throw new Error('Cloud services are not configured.');
+  const { data, error } = await cloudClient.rpc('mythos_admin_search_accounts', {
+    p_query: query,
+    p_status: status,
+    p_offset: offset,
+  });
+  if (error) throw new Error('Could not search accounts. Administrator access may have changed.');
+  const parsed = accountPageSchema.safeParse(data);
+  if (!parsed.success) throw new Error('Account search needs a database update.');
+  return parsed.data;
+}
+
+export async function setAccountSuspended(account: AdminAccount, suspended: boolean) {
+  if (!cloudClient) throw new Error('Cloud services are not configured.');
+  const { data, error } = await cloudClient.rpc('mythos_admin_set_account_suspended', {
+    p_user_id: account.id,
+    p_expected_email: account.email,
+    p_suspended: suspended,
+  });
+  if (error?.code === '40001') {
+    throw new Error('This account or ban changed elsewhere. Refresh and review it before acting.');
+  }
+  if (error) throw new Error('Could not update this account. Administrator access may have changed.');
+  const parsed = z
+    .object({ changed: z.boolean(), suspended: z.boolean(), banned_until: z.string().max(64).nullable() })
+    .safeParse(data);
+  if (!parsed.success || parsed.data.suspended !== suspended) {
+    throw new Error('Could not verify the account update. Refresh and review its status.');
+  }
+  return parsed.data;
+}
+
+export async function releaseSuspensionRecord(account: AdminAccount): Promise<void> {
+  if (!cloudClient) throw new Error('Cloud services are not configured.');
+  const { data, error } = await cloudClient.rpc('mythos_admin_release_suspension_record', {
+    p_user_id: account.id,
+    p_expected_email: account.email,
+  });
+  if (error?.code === '40001') {
+    throw new Error('This account or ban changed elsewhere. Refresh and review it before acting.');
+  }
+  if (error || data !== true) {
+    throw new Error('Could not release the console record. Administrator access may have changed.');
+  }
+}
+
+const diagnosticsSchema = z.object({
+  generated_at: z.string().max(64),
+  suspended_accounts: nonnegative,
+  recent_signins: nonnegative,
+  revisions: nonnegative,
+  saved_views: nonnegative,
+  shares_expiring_7d: nonnegative,
+  stale_ai_user_rows: nonnegative,
+  stale_ai_day_rows: nonnegative,
+  archive_storage_bytes: nonnegative,
+  history: z
+    .array(
+      z.object({
+        day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        accounts: nonnegative,
+        archives: nonnegative,
+        ai_claims: nonnegative,
+      }),
+    )
+    .length(14),
+});
+export type AdminDiagnostics = z.infer<typeof diagnosticsSchema>;
+
+export async function readAdminDiagnostics(): Promise<AdminDiagnostics> {
+  if (!cloudClient) throw new Error('Cloud services are not configured.');
+  const { data, error } = await cloudClient.rpc('mythos_admin_diagnostics');
+  if (error) throw new Error('Could not load diagnostics. Administrator access may have changed.');
+  const parsed = diagnosticsSchema.safeParse(data);
+  if (!parsed.success) throw new Error('Diagnostics need a database update.');
+  return parsed.data;
+}
+
+export async function cleanupStaleAiUsage() {
+  if (!cloudClient) throw new Error('Cloud services are not configured.');
+  const { data, error } = await cloudClient.rpc('mythos_admin_cleanup_stale_ai_usage');
+  if (error) throw new Error('Could not clean up old AI usage metadata. Access may have changed.');
+  const parsed = z.object({ user_rows: nonnegative, day_rows: nonnegative }).safeParse(data);
+  if (!parsed.success) throw new Error('Could not verify the cleanup result. Refresh diagnostics.');
+  return parsed.data;
+}
+
+const auditItemSchema = z.object({
+  id: nonnegative.positive(),
+  action: z.string().max(100),
+  affected: nonnegative,
+  created_at: z.string().max(64),
+  actor_email: z.string().max(320).nullable(),
+  target_user_id: z.string().uuid().nullable(),
+  target_email: z.string().max(320).nullable(),
+  details: z.object({
+    provider: z.enum(['gemini', 'openai', 'anthropic']).optional(),
+    account_limit: nonnegative.optional(),
+    global_limit: nonnegative.optional(),
+    user_rows: nonnegative.optional(),
+    day_rows: nonnegative.optional(),
+  }),
+});
+const auditPageSchema = z.object({
+  items: z.array(auditItemSchema).max(25),
+  next_before: nonnegative.positive().nullable(),
+});
+export type AdminAuditItem = z.infer<typeof auditItemSchema>;
+export type AuditCategory = 'all' | 'accounts' | 'maintenance' | 'ai';
+
+export async function readAdminAudit(before: number | null, category: AuditCategory) {
+  if (!cloudClient) throw new Error('Cloud services are not configured.');
+  const { data, error } = await cloudClient.rpc('mythos_admin_audit_history', {
+    p_before: before,
+    p_category: category,
+  });
+  if (error) throw new Error('Could not load audit history. Administrator access may have changed.');
+  const parsed = auditPageSchema.safeParse(data);
+  if (!parsed.success) throw new Error('Audit history needs a database update.');
+  return parsed.data;
+}
