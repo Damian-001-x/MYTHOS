@@ -267,6 +267,14 @@ export function Landing({ onGuest, assistantAction }: { onGuest: () => void; ass
               </div>
             </div>
 
+            <div className="landing-portrait" aria-hidden="true">
+              <span className="landing-portrait-orbit" />
+              <span className="landing-portrait-diamond" />
+              <span className="landing-portrait-image" />
+              <span className="landing-portrait-star">✧</span>
+              <span className="landing-portrait-caption">VOLUME I &nbsp; / &nbsp; THE LIVING ARCHIVE</span>
+            </div>
+
             <section className="auth-card" ref={authRef} aria-labelledby="auth-heading">
               <div className="auth-card-mark">
                 <MythosMark size={36} />

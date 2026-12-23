@@ -40,6 +40,7 @@ import { LocationHierarchy } from './LocationHierarchy';
 import { SavedViews, type ViewSettings } from './SavedViews';
 import { VisualViews, type VisualViewSettings } from './VisualViews';
 import { MarkdownBatchImport } from './MarkdownBatchImport';
+import { MarkdownNotes } from './MarkdownNotes';
 import { PrintArchive } from './PrintArchive';
 import { AssistantPageAction } from './AssistantPageAction';
 import { makeStaticHtml } from '../lib/exports';
@@ -216,6 +217,47 @@ export function Overview({
     },
   ];
   const today = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+  const portalCategories: {
+    page: Page;
+    title: string;
+    description: string;
+    type: EntryType;
+    fallback: string;
+    icon: typeof MapIcon;
+  }[] = [
+    {
+      page: 'worlds',
+      title: 'Worlds & realms',
+      description: 'Places to discover',
+      type: 'World',
+      fallback: '/images/realm-card.webp',
+      icon: MapIcon,
+    },
+    {
+      page: 'characters',
+      title: 'Characters',
+      description: 'Lives & legends',
+      type: 'Character',
+      fallback: '/images/character.webp',
+      icon: UsersRound,
+    },
+    {
+      page: 'factions',
+      title: 'Factions',
+      description: 'Orders & kingdoms',
+      type: 'Faction',
+      fallback: '/images/keeper.webp',
+      icon: Compass,
+    },
+    {
+      page: 'lore',
+      title: 'Lore & history',
+      description: 'The written word',
+      type: 'Lore',
+      fallback: '/images/artifact.webp',
+      icon: BookOpen,
+    },
+  ];
   return (
     <>
       <div className="welcome-row">
@@ -232,33 +274,62 @@ export function Overview({
           <CalendarDays size={15} /> {today}
         </div>
       </div>
-      <section className="hero-banner" aria-label={`Featured universe: ${workspace.universe.name}`}>
-        <div className="hero-image" />
-        <div className="hero-scrim" />
-        <div className="hero-content">
-          <p className="hero-kicker">
-            <span>✦</span> YOUR FEATURED UNIVERSE
-          </p>
-          <h2>{workspace.universe.name}</h2>
-          <p>{workspace.universe.description}</p>
-          <div className="hero-actions">
-            <button className="button button-gold" onClick={() => onNavigate('all')}>
-              Explore universe <ArrowRight size={16} />
-            </button>
-            <span className="hero-entry-count">
-              <span /> {active.length} {active.length === 1 ? 'entry' : 'entries'} in this world
-            </span>
+      <div className="codex-stage">
+        <section className="hero-banner" aria-label={`Featured universe: ${workspace.universe.name}`}>
+          <div className="hero-image" />
+          <div className="hero-scrim" />
+          <div className="hero-content">
+            <p className="hero-kicker">
+              <span>✦</span> YOUR FEATURED UNIVERSE
+            </p>
+            <h2>{workspace.universe.name}</h2>
+            <p>{workspace.universe.description}</p>
+            <div className="hero-actions">
+              <button className="button button-gold" onClick={() => onNavigate('all')}>
+                Explore universe <ArrowRight size={16} />
+              </button>
+              <span className="hero-entry-count">
+                <span /> {active.length} {active.length === 1 ? 'entry' : 'entries'} in this world
+              </span>
+            </div>
           </div>
-        </div>
-        <div className="hero-corner">
-          <span>{workspace.universe.isSample ? 'SAMPLE UNIVERSE' : 'YOUR UNIVERSE'}</span>
-          <MythosMark size={36} />
-        </div>
-        <div className="hero-bottom-line">
-          <span>THE GRAND ARCHIVE OF WORLDS</span>
-          <span>01 / 01</span>
-        </div>
-      </section>
+          <div className="hero-corner">
+            <span>{workspace.universe.isSample ? 'SAMPLE UNIVERSE' : 'YOUR UNIVERSE'}</span>
+            <MythosMark size={36} />
+          </div>
+          <div className="hero-bottom-line">
+            <span>THE GRAND ARCHIVE OF WORLDS</span>
+            <span>01 / 01</span>
+          </div>
+        </section>
+        <nav className="codex-portals" aria-label="Browse the codex by category">
+          {portalCategories.map(({ page, title, description, type, fallback, icon: Icon }, index) => {
+            const entries = byRecentEdit.filter((entry) => entry.type === type);
+            const cover = entries.find((entry) => entry.image);
+            return (
+              <button className="codex-portal" type="button" key={page} onClick={() => onNavigate(page)}>
+                <span className="sr-only">Browse </span>
+                <span className="codex-portal-art" aria-hidden="true">
+                  {cover ? <EntryImage entry={cover} /> : <img src={fallback} alt="" loading="lazy" />}
+                </span>
+                <span className="codex-portal-number" aria-hidden="true">
+                  {String(index + 1).padStart(2, '0')} / 04
+                </span>
+                <span className="codex-portal-copy">
+                  <Icon size={20} strokeWidth={1.35} aria-hidden="true" />
+                  <strong>{title}</strong>
+                  <small>
+                    {entries.length} {entries.length === 1 ? 'entry' : 'entries'} · {description}
+                  </small>
+                  <span className="codex-portal-arrow">
+                    Explore <ArrowUpRight size={15} aria-hidden="true" />
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+        </nav>
+      </div>
       <div className="stats-grid">
         {stats.map(({ title, number, detail, icon: Icon, page }) => (
           <button className="stat-card" key={title} onClick={() => onNavigate(page)}>
@@ -494,6 +565,11 @@ export function ArchivePage({
   const [sort, setSort] = useState<SavedView['sort']>('Recently edited');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [layout, setLayout] = useState<'grid' | 'list'>('grid');
+  // Reading is a presentation-only mode. Saved views continue to use their
+  // existing grid/list format, so no archive or database migration is needed.
+  const [readingRoom, setReadingRoom] = useState(page === 'lore');
+  const [readingId, setReadingId] = useState<string | null>(null);
+  const readingTitleId = useId();
   const [pageNumber, setPageNumber] = useState(1);
   const type = pageType[page];
   const title = type ? typeLabels[type] : 'All entries';
@@ -531,12 +607,13 @@ export function ArchivePage({
   const totalPages = Math.max(1, Math.ceil(results.length / 24));
   const safePage = Math.min(pageNumber, totalPages);
   const visibleResults = results.slice((safePage - 1) * 24, safePage * 24);
+  const readingEntry = visibleResults.find((entry) => entry.id === readingId) ?? visibleResults[0];
   const hasFilters =
     !!query || status !== 'All statuses' || !!tag || filterType !== 'All types' || favoritesOnly;
   const viewSettings: ViewSettings = { page, query, status, tag, filterType, sort, favoritesOnly, layout };
   return (
     <>
-      <div className="page-heading">
+      <div className="page-heading archive-masthead" data-archive-page={page}>
         <div>
           <p className="eyebrow">
             <span className="eyebrow-star">✦</span> YOUR CODEX
@@ -624,23 +701,49 @@ export function ArchivePage({
           >
             <Heart size={14} fill={favoritesOnly ? 'currentColor' : 'none'} /> Favorites
           </button>
-          <div className={`view-toggle ${layout === 'list' ? 'is-list' : ''}`}>
+          <div
+            className={`view-toggle ${layout === 'list' && !readingRoom ? 'is-list' : ''} ${page === 'lore' ? 'has-reading-view' : ''}`}
+            role="group"
+            aria-label="Archive layout"
+          >
             <button
-              className={layout === 'grid' ? 'active' : ''}
+              type="button"
+              className={layout === 'grid' && !readingRoom ? 'active' : ''}
               aria-label="Grid view"
-              aria-pressed={layout === 'grid'}
-              onClick={() => setLayout('grid')}
+              aria-pressed={layout === 'grid' && !readingRoom}
+              title="Grid view"
+              onClick={() => {
+                setReadingRoom(false);
+                setLayout('grid');
+              }}
             >
               <Grid2X2 size={16} />
             </button>
             <button
-              className={layout === 'list' ? 'active' : ''}
+              type="button"
+              className={layout === 'list' && !readingRoom ? 'active' : ''}
               aria-label="List view"
-              aria-pressed={layout === 'list'}
-              onClick={() => setLayout('list')}
+              aria-pressed={layout === 'list' && !readingRoom}
+              title="List view"
+              onClick={() => {
+                setReadingRoom(false);
+                setLayout('list');
+              }}
             >
               <List size={17} />
             </button>
+            {page === 'lore' && (
+              <button
+                type="button"
+                className={readingRoom ? 'active' : ''}
+                aria-label="Reading view"
+                aria-pressed={readingRoom}
+                title="Reading view"
+                onClick={() => setReadingRoom(true)}
+              >
+                <BookOpen size={16} />
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -690,11 +793,17 @@ export function ArchivePage({
           setSort(view.sort);
           setFavoritesOnly(view.favoritesOnly);
           setLayout(view.layout);
+          setReadingRoom(false);
           setPageNumber(1);
         }}
         onSave={onSaveView}
         onDelete={onDeleteView}
       />
+      {page === 'lore' && readingRoom && (
+        <p className="reading-mode-note" role="note">
+          Reading view is temporary. Saved views keep these filters and the {layout} layout.
+        </p>
+      )}
       <div className="archive-caption">
         <span role="status">
           {results.length} {results.length === 1 ? 'ENTRY' : 'ENTRIES'}{' '}
@@ -717,7 +826,75 @@ export function ArchivePage({
         </div>
       </div>
       {results.length ? (
-        layout === 'grid' ? (
+        page === 'lore' && readingRoom && readingEntry ? (
+          <section className="reading-room" aria-label="Lore reading room">
+            <span className="sr-only" role="status" aria-atomic="true">
+              Previewing {readingEntry.title}.
+            </span>
+            <nav className="reading-index" aria-label="Lore entries">
+              <p className="reading-index-label">
+                THE LORE INDEX <span>{visibleResults.length}</span>
+              </p>
+              {visibleResults.map((entry) => (
+                <button
+                  type="button"
+                  key={entry.id}
+                  className={`reading-index-item ${entry.id === readingEntry.id ? 'selected' : ''}`}
+                  aria-pressed={entry.id === readingEntry.id}
+                  onClick={() => setReadingId(entry.id)}
+                >
+                  <span className="sr-only">Preview </span>
+                  <strong>{entry.title}</strong>
+                  <span>{entry.summary || 'A story waiting to be written.'}</span>
+                  <small>Edited {formatRelative(entry.updatedAt)}</small>
+                </button>
+              ))}
+            </nav>
+            <article className="reading-page" aria-labelledby={readingTitleId}>
+              <div className="reading-page-topline">
+                <p className="eyebrow">✦ &nbsp; THE LIVING ARCHIVE / LORE</p>
+                <button className="text-button" type="button" onClick={() => onOpen(readingEntry.id)}>
+                  Open full entry <ArrowUpRight size={15} />
+                </button>
+              </div>
+              <h2 id={readingTitleId}>{readingEntry.title}</h2>
+              <div className="reading-page-meta">
+                <Status status={readingEntry.status} />
+                <span>Edited {formatRelative(readingEntry.updatedAt)}</span>
+                <button
+                  className={`icon-button ${readingEntry.favorite ? 'is-favorite' : ''}`}
+                  type="button"
+                  onClick={() => onFavorite(readingEntry.id)}
+                  aria-label={
+                    readingEntry.favorite
+                      ? `Remove ${readingEntry.title} from favorites`
+                      : `Add ${readingEntry.title} to favorites`
+                  }
+                  aria-pressed={readingEntry.favorite}
+                >
+                  <Heart size={17} fill={readingEntry.favorite ? 'currentColor' : 'none'} />
+                </button>
+              </div>
+              {readingEntry.summary && <p className="reading-summary">{readingEntry.summary}</p>}
+              {readingEntry.tags.length > 0 && (
+                <div className="tag-list reading-tags" role="group" aria-label="Tags">
+                  {readingEntry.tags.map((item) => (
+                    <span className="tag" key={item}>
+                      {item}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="detail-body reading-page-body">
+                {readingEntry.body ? (
+                  <MarkdownNotes body={readingEntry.body} entries={workspace.entries} onOpenEntry={onOpen} />
+                ) : (
+                  'No notes yet. Add the details that make this entry yours.'
+                )}
+              </div>
+            </article>
+          </section>
+        ) : layout === 'grid' ? (
           <div className="entry-grid archive-grid">
             {visibleResults.map((entry) => (
               <EntryCard

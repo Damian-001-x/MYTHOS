@@ -1452,7 +1452,7 @@ export function EntryDetail({
       })}
       drawer
     >
-      <div className="detail-scroll">
+      <div className={`detail-scroll ${entry.image ? 'has-cover' : ''}`}>
         {entry.image && (
           <div className="detail-cover">
             <EntryImage entry={entry} />

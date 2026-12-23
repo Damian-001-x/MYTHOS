@@ -217,6 +217,26 @@ try {
   await expect(page.getByRole('region', { name: 'Favorite entries' })).toContainText('Elowen Veyr');
   await expect(page.getByRole('region', { name: 'Draft entries' })).toContainText('Kael Ashborne');
   await expect(page.getByRole('region', { name: 'Recently created' })).toBeVisible();
+  const lorePortal = page
+    .getByRole('navigation', { name: 'Browse the codex by category' })
+    .getByRole('button', { name: /^Browse Lore & history/ });
+  await expect(lorePortal).toContainText('1 entry');
+  await lorePortal.click();
+  await expect(page.getByRole('button', { name: 'Reading view' })).toHaveAttribute('aria-pressed', 'true');
+  const loreReader = page.getByRole('region', { name: 'Lore reading room' });
+  await expect(loreReader.getByRole('heading', { name: 'The Weave Between Worlds' })).toBeVisible();
+  await expect(loreReader.locator('.reading-page-body')).toContainText('The Weave is not a source of power');
+  const openLore = loreReader.getByRole('button', { name: 'Open full entry' });
+  await openLore.click();
+  const loreDetail = page.getByRole('dialog', { name: 'The Weave Between Worlds' });
+  await expect(loreDetail.getByRole('tab', { name: 'Overview' })).toBeVisible();
+  await loreDetail.getByRole('button', { name: 'Close dialog' }).click();
+  await expect(openLore).toBeFocused();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.evaluate(() => {
+    window.location.hash = 'overview';
+  });
+  await expect(page.getByRole('region', { name: 'Favorite entries' })).toBeVisible();
   await page.getByRole('button', { name: 'Search archive', exact: true }).click();
   let searchDialog = page.getByRole('dialog', { name: 'Search your archive' });
   await searchDialog.getByRole('textbox', { name: 'Search archive' }).fill('local smoke search');
@@ -354,7 +374,7 @@ try {
     await api.dispose();
   }
   console.log(
-    'Anonymous deployment smoke passed: welcome, AI entry studio, contextual assistant and draft preview, navigation, dashboard, search, Markdown blocks and import preview, detail prompts, connection editing, collection ordering, graph controls and SVG, appearance, models, admin denial, and API guards.',
+    'Anonymous deployment smoke passed: welcome, AI entry studio, contextual assistant and draft preview, navigation, category portals and lore reader, search, Markdown blocks and import preview, detail prompts, connection editing, collection ordering, graph controls and SVG, appearance, models, admin denial, and API guards.',
   );
 } finally {
   await browser.close();
